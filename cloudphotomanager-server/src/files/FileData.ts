@@ -5,6 +5,7 @@ import { File } from "../model/File";
 import { OTelTracer } from "../OTelContext";
 import { UtilsMd5 } from "../Utils";
 import { SqlEscapeLike } from "../utils-std-ts/SqlLike";
+import { SearchListingCacheInvalidate } from "../utils-std-ts/SearchListingCache";
 import {
   SqlDbUtilsExecSQL,
   SqlDbUtilsGetDatabase,
@@ -183,12 +184,13 @@ export async function FileDataUpdateKeywords(
   file: File,
 ): Promise<void> {
   const span = OTelTracer().startSpan("FileDataUpdateKeywords", context);
-  // Keywords do not change any folder count: no cache work on this path.
+  // Keywords do not change any folder count: only the search listings.
   await SqlDbUtilsExecSQL(
     span,
     "UPDATE files SET keywords = ?, info = ? WHERE id = ? ",
     [file.keywords, JSON.stringify(file.info), file.id],
   );
+  SearchListingCacheInvalidate();
   span.end();
 }
 
@@ -208,6 +210,7 @@ export async function FileDataBackfillFilenameKeywords(
       "WHERE id = ? AND (keywords IS NULL OR keywords = '')",
     [keywords, file.id],
   );
+  SearchListingCacheInvalidate();
   span.end();
   file.keywords = keywords;
   return keywords;
@@ -302,6 +305,7 @@ export async function FileDataUpdatePlace(
       file.id,
     ],
   );
+  SearchListingCacheInvalidate();
   span.end();
 }
 
@@ -318,6 +322,7 @@ export async function FileDataResetPlace(
       "placeRegion = NULL, placeCity = NULL, placeStatus = NULL WHERE id = ? ",
     [fileId],
   );
+  SearchListingCacheInvalidate();
   span.end();
 }
 
@@ -561,6 +566,7 @@ export async function FileDataResetKeywordsBatch(
       }
     });
     apply();
+    SearchListingCacheInvalidate();
   } finally {
     span.end();
   }
@@ -585,6 +591,7 @@ export async function FileDataResetPlaceBatch(
       }
     });
     apply();
+    SearchListingCacheInvalidate();
   } finally {
     span.end();
   }
@@ -634,6 +641,7 @@ export async function FileDataMarkPlaceNoneBatch(
       }
     });
     apply();
+    SearchListingCacheInvalidate();
   } finally {
     span.end();
   }

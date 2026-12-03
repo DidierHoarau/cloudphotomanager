@@ -9,6 +9,13 @@ import {
   SqlDbUtilsSetOTel,
 } from "@devopsplaybook.io/common-utils";
 import { OTelSetTracer, OTelTracer } from "../OTelContext";
+import { File } from "../model/File";
+import {
+  FileDataAdd,
+  FileDataDelete,
+  FileDataUpdateKeywords,
+  FileDataUpdatePlace,
+} from "../files/FileData";
 import {
   DUPLICATES_MAX_GROUPS,
   DUPLICATES_MAX_ROWS,
@@ -919,4 +926,152 @@ describe("SearchData limits", () => {
     });
     expect(noPlaceGrid.cells[0].placeLabel).toBeNull();
   }, 30000);
+
+  it("free-text search keeps the previous LIKE semantics through FTS5", async () => {
+    const accountId = "account-search-fts-equiv";
+    const dateMedia = "2024-08-01T10:00:00.000Z";
+    insertFiles(accountId, [
+      {
+        id: "ft-beach",
+        folderId: "f",
+        hash: "h1",
+        dateMedia,
+        filename: "Beach.jpg",
+        keywords: "beach.jpg beach brittany coast",
+        place: { country: "France", countryCode: "FR", region: "Bretagne", city: "Rennes" },
+      },
+      {
+        id: "ft-mountain",
+        folderId: "f",
+        hash: "h2",
+        dateMedia,
+        filename: "Mountain.jpg",
+        keywords: "mountain.jpg mountain coast",
+      },
+      {
+        id: "ft-place",
+        folderId: "f",
+        hash: "h3",
+        dateMedia,
+        filename: "Rennes.jpg",
+        place: { country: "France", countryCode: "FR", region: "Bretagne", city: "Rennes" },
+      },
+      {
+        id: "ft-trashed",
+        folderId: "f",
+        hash: "h4",
+        dateMedia,
+        filename: "Gone.jpg",
+        keywords: "gone.jpg beach brittany",
+      },
+    ]);
+    SqlDbUtilsExecSQL(
+      span,
+      "UPDATE files SET trashed = 1, dateTrashed = ? WHERE id = 'ft-trashed'",
+      [new Date().toISOString()],
+    );
+
+    const ids = async (keywords: string) =>
+      (await SearchDataListFiles(span, accountId, { keywords }))
+        .map((file) => file.id)
+        .sort();
+
+    // FTS path (3+ char tokens, no wildcards): mid-word, prefix and
+    // case-insensitive place matching.
+    expect(await ids("ittan")).toEqual(["ft-beach"]);
+    expect(await ids("bea")).toEqual(["ft-beach"]);
+    expect(await ids("REN")).toEqual(["ft-beach", "ft-place"]);
+    // Multi-token AND.
+    expect(await ids("britt coast")).toEqual(["ft-beach"]);
+    // A 2-char token keeps the LIKE fallback.
+    expect(await ids("be")).toEqual(["ft-beach"]);
+    // A wildcard-bearing token keeps the LIKE fallback too.
+    expect(await ids("a%b")).toEqual(["ft-beach"]);
+    // Trashed rows never match.
+    expect(await ids("britt")).toEqual(["ft-beach"]);
+
+    // Counts use the same conditions as the listing.
+    expect(await SearchDataCountFiles(span, accountId, { keywords: "britt" })).toBe(1);
+    expect(await SearchDataCountFiles(span, accountId, { keywords: "coast" })).toBe(2);
+    expect(await SearchDataCountFiles(span, accountId, { keywords: "be" })).toBe(1);
+  }, 30000);
+
+  it("keeps the FTS index current through the FileData write paths", async () => {
+    const accountId = "account-search-fts-maint";
+    const file = new File(accountId, "folder-maint", "sunset.jpg");
+    file.idCloud = `cloud/${accountId}/sunset.jpg`;
+    file.dateSync = new Date("2024-08-02T10:00:00.000Z");
+    file.dateUpdated = new Date("2024-08-02T10:00:00.000Z");
+    file.dateMedia = new Date("2024-08-02T10:00:00.000Z");
+    file.hash = "hash-maint";
+    file.info = {};
+    file.metadata = {};
+    await FileDataAdd(span, file);
+
+    const ids = async (keywords: string) =>
+      (await SearchDataListFiles(span, accountId, { keywords })).map(
+        (found) => found.id,
+      );
+
+    expect(await ids("sunset")).toEqual([]);
+
+    file.keywords = "sunset.jpg sunset brittany";
+    await FileDataUpdateKeywords(span, file);
+    expect(await ids("britt")).toEqual([file.id]);
+
+    file.keywords = "sunset.jpg golden hour";
+    await FileDataUpdateKeywords(span, file);
+    expect(await ids("britt")).toEqual([]);
+    expect(await ids("golden")).toEqual([file.id]);
+
+    file.placeCountry = "France";
+    file.placeCountryCode = "FR";
+    file.placeRegion = "Bretagne";
+    file.placeCity = "Rennes";
+    file.placeStatus = "ok";
+    await FileDataUpdatePlace(span, file);
+    expect(await ids("Rennes")).toEqual([file.id]);
+
+    await FileDataDelete(span, file.id, accountId);
+    expect(await ids("golden")).toEqual([]);
+    expect(await ids("Rennes")).toEqual([]);
+  }, 30000);
+
+  it("resolves every duplicate file folder through a single folder map", async () => {
+    const accountId = "account-search-dups-map";
+    const dateMedia = "2024-08-03T10:00:00.000Z";
+    insertFolders(accountId, [
+      { id: "map-folder-p", folderpath: "/map-p" },
+      { id: "map-folder-q", folderpath: "/map-q" },
+    ]);
+    insertFiles(accountId, [
+      { id: "map-1", folderId: "map-folder-p", hash: "hash-map", dateMedia },
+      { id: "map-2", folderId: "map-folder-q", hash: "hash-map", dateMedia },
+      // Folder id with no folder row: the previous _.find returned undefined.
+      { id: "map-3", folderId: "map-folder-missing", hash: "hash-map", dateMedia },
+    ]);
+
+    const duplicates = await SearchDataListAccountDuplicates(
+      span,
+      accountId,
+      null,
+    );
+    expect(duplicates).toHaveLength(1);
+    const group = duplicates[0];
+    expect(group.files.map((file) => file.id).sort()).toEqual([
+      "map-1",
+      "map-2",
+      "map-3",
+    ]);
+    expect(group.folders).toHaveLength(group.files.length);
+    group.files.forEach((file, index) => {
+      const folder = group.folders[index];
+      if (file.folderId === "map-folder-missing") {
+        expect(folder).toBeUndefined();
+      } else {
+        expect(folder.id).toBe(file.folderId);
+        expect(folder.accountId).toBe(accountId);
+      }
+    });
+  });
 });

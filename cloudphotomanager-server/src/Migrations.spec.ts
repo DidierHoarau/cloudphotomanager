@@ -163,8 +163,23 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(17);
+    expect(dbVersion()).toBe(18);
     expect(existingIndexes().sort()).toEqual([...NEW_INDEXES].sort());
+    const ftsTables = SqlDbUtilsQuerySQL(
+      undefined,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name = 'files_fts'",
+    ).map((row) => row.name);
+    expect(ftsTables).toEqual(["files_fts"]);
+    const ftsTriggers = SqlDbUtilsQuerySQL(
+      undefined,
+      "SELECT name FROM sqlite_master WHERE type='trigger' " +
+        "AND name IN ('files_fts_ai', 'files_fts_ad', 'files_fts_au') ORDER BY name",
+    ).map((row) => row.name);
+    expect(ftsTriggers).toEqual([
+      "files_fts_ad",
+      "files_fts_ai",
+      "files_fts_au",
+    ]);
     const enrichmentColumns = SqlDbUtilsQuerySQL(
       undefined,
       "SELECT name FROM pragma_table_info('files') WHERE name IN ('enrichmentStatus', 'lastEnrichmentError', 'lastEnrichmentAttempt', 'enrichmentFailCount')",
@@ -584,7 +599,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(17);
+    expect(dbVersion()).toBe(18);
 
     SqlDbUtilsExecSQL(
       undefined,
@@ -605,7 +620,7 @@ describe("SQL migrations", () => {
     );
     closeCurrentDb();
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(17);
+    expect(dbVersion()).toBe(18);
 
     const rows = SqlDbUtilsQuerySQL(
       undefined,
@@ -629,7 +644,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(17);
+    expect(dbVersion()).toBe(18);
 
     const tables = SqlDbUtilsQuerySQL(
       undefined,
@@ -652,5 +667,100 @@ describe("SQL migrations", () => {
       "utf8",
     );
     expect(migration).toContain(LOGIN_CODES_DDL_SQLITE);
+  });
+
+  it("init-0018 builds the FTS index over existing rows and keeps it in sync", async () => {
+    // Boot at 0017 without the FTS migration, then seed rows the rebuild has
+    // to pick up.
+    const files = (await fs.readdir(realSqlDir))
+      .filter((name) => {
+        const match = /^init-(\d+)\.sql$/.exec(name);
+        return match !== null && Number(match[1]) < 18;
+      })
+      .sort();
+    for (const name of files) {
+      await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
+    }
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(17);
+
+    const now = new Date().toISOString();
+    const insertFile =
+      "INSERT INTO files " +
+      "(id, idCloud, accountId, folderId, filename, dateSync, dateUpdated, dateMedia, hash, info, metadata, " +
+      "keywords, placeCountry, placeCountryCode, placeRegion, placeCity, placeStatus) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    SqlDbUtilsExecSQL(undefined, insertFile, [
+      "file-fts-beach",
+      "/cloud/fts/Beach.jpg",
+      "acct-fts",
+      "folder-1",
+      "Beach.jpg",
+      now,
+      now,
+      now,
+      "hash-1",
+      "{}",
+      "{}",
+      "beach.jpg sand beach brittany",
+      "France",
+      "FR",
+      "Bretagne",
+      "Rennes",
+      "ok",
+    ]);
+    SqlDbUtilsExecSQL(undefined, insertFile, [
+      "file-fts-mountain",
+      "/cloud/fts/Mountain.jpg",
+      "acct-fts",
+      "folder-1",
+      "Mountain.jpg",
+      now,
+      now,
+      now,
+      "hash-2",
+      "{}",
+      "{}",
+      "mountain.jpg mountain",
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+
+    closeCurrentDb();
+    await fs.copy(
+      path.join(realSqlDir, "init-0018.sql"),
+      path.join(sqlDir, "init-0018.sql"),
+    );
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(18);
+
+    const searchFts = (query: string): string[] =>
+      SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT id FROM files WHERE rowid IN " +
+          "(SELECT rowid FROM files_fts WHERE files_fts MATCH ?) ORDER BY id",
+        [query],
+      ).map((row) => row.id);
+
+    // Substring, mid-word and case-insensitive matching over the rebuilt index.
+    expect(searchFts('"britt"')).toEqual(["file-fts-beach"]);
+    expect(searchFts('"ittan"')).toEqual(["file-fts-beach"]);
+    expect(searchFts('"REN"')).toEqual(["file-fts-beach"]);
+
+    // Raw UPDATE / DELETE prove the maintenance triggers keep the index current.
+    SqlDbUtilsExecSQL(
+      undefined,
+      "UPDATE files SET keywords = 'cruise.jpg cruise normandy' WHERE id = 'file-fts-beach'",
+    );
+    expect(searchFts('"britt"')).toEqual([]);
+    expect(searchFts('"norman"')).toEqual(["file-fts-beach"]);
+    SqlDbUtilsExecSQL(
+      undefined,
+      "DELETE FROM files WHERE id = 'file-fts-mountain'",
+    );
+    expect(searchFts('"mounta"')).toEqual([]);
   });
 });

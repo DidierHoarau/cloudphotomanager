@@ -10,6 +10,7 @@ import { OTelLogger, OTelTracer } from "../OTelContext";
 import { AccountFactoryInvalidate } from "./AccountFactory";
 import * as fs from "fs-extra";
 import * as path from "path";
+import { SearchListingCacheInvalidate } from "../utils-std-ts/SearchListingCache";
 
 const logger = OTelLogger().createModuleLogger("AccountData");
 
@@ -142,6 +143,8 @@ export async function AccountDataDelete(
       ]);
     });
     apply();
+    // The bulk file delete above bypasses the folder-count hook.
+    SearchListingCacheInvalidate();
     if (dataDir) {
       // Best effort: a cache cleanup failure must not fail the deletion.
       try {
