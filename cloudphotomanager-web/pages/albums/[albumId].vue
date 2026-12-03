@@ -145,6 +145,7 @@ import { findIndex } from "lodash";
 import { AlbumService } from "~~/services/AlbumService";
 import { BulkDownloadService } from "~~/services/BulkDownloadService";
 import { handleError, EventBus, EventTypes } from "~~/services/EventBus";
+import { MediaUrls } from "~~/services/MediaUrls";
 import { localCache, TTL } from "~~/services/LocalCache";
 
 const PAGE_SIZE = 100;
@@ -184,8 +185,9 @@ export default {
       TTL.ALBUMS,
     );
     if (cached && cached.album && !this.album.id) {
-      this.album = cached.album;
-      this.files = cached.files || [];
+      // Strip signed URLs (they expire) from both fresh and legacy entries.
+      this.album = MediaUrls.withoutSignedUrlsInAlbum(cached.album);
+      this.files = MediaUrls.withoutSignedUrlsInFiles(cached.files || []);
       this.hasMore = !!cached.hasMore;
     }
     await this.fetchAlbum(true);
@@ -216,8 +218,8 @@ export default {
     },
     async _cacheAlbum() {
       await localCache.put("albums", `album:${this.albumId}`, {
-        album: this.album,
-        files: this.files,
+        album: MediaUrls.withoutSignedUrlsInAlbum(this.album),
+        files: MediaUrls.withoutSignedUrlsInFiles(this.files),
         hasMore: this.hasMore,
       });
     },

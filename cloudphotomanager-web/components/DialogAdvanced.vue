@@ -110,6 +110,7 @@ export default {
             );
             succeeded = true;
           } catch (err) {
+            SyncStore().clearFilesAsPending(fileIdNames.map((f) => f.id));
             handleError(err);
           }
         }
@@ -146,6 +147,7 @@ export default {
             );
             succeeded = true;
           } catch (err) {
+            SyncStore().clearFilesAsPending(fileIdNames.map((f) => f.id));
             handleError(err);
           }
         }

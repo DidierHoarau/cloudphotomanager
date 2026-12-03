@@ -608,7 +608,10 @@ export default {
           this.fetchPlaces();
           this.onSearchFilterChanged();
         })
-        .catch(handleError);
+        .catch((err) => {
+          SyncStore().clearFilesAsPending(fileIdList);
+          handleError(err);
+        });
     },
     async clickedDownload() {
       if (this.bulkDownloading) return;

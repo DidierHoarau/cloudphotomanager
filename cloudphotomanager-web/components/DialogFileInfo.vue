@@ -401,6 +401,7 @@ export default {
         }
         this.$emit("onDuplicateDeleted", dup.id);
       } catch (err) {
+        SyncStore().clearFilesAsPending([dup.id]);
         handleError(err);
       }
     },

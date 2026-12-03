@@ -35,8 +35,6 @@ const syncStore = SyncStore();
 </script>
 
 <script>
-import { findIndex } from "lodash";
-
 export default {
   props: {
     file: {
@@ -44,10 +42,10 @@ export default {
       required: true,
       default: () => ({}),
     },
-    selectedFiles: {
-      type: Array,
+    selectedIds: {
+      type: Set,
       required: false,
-      default: () => [],
+      default: () => new Set(),
     },
     enableSelection: {
       type: Boolean,
@@ -80,7 +78,7 @@ export default {
       this.$emit("onFileSelected", file);
     },
     isFileSelected(file) {
-      return findIndex(this.selectedFiles, { id: file.id }) >= 0;
+      return this.selectedIds.has(file.id);
     },
     onThumbnailClick() {
       if (this.isProcessing) return;

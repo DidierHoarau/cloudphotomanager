@@ -189,6 +189,7 @@ import { FileUtils } from "~~/services/FileUtils";
 import { BulkDownloadService } from "~~/services/BulkDownloadService";
 import { slideshowSourceFiles } from "~~/utils/Slideshow";
 import { localCache, TTL } from "~~/services/LocalCache";
+import { MediaUrls } from "~~/services/MediaUrls";
 
 export default {
   data() {
@@ -206,7 +207,7 @@ export default {
       })(),
       serverUrl: "",
       selectedFiles: [],
-      requestEtag: "",
+      _requestSeq: 0,
       currentAccountId: "",
       currentFolderId: "",
       loading: false,
@@ -302,8 +303,16 @@ export default {
             ([id]) => !removedSet.has(id),
           ),
         );
-        // Counts for remaining files may have dropped — refresh them.
-        this.refreshDuplicateCounts(this.files.map((f) => f.id));
+        // Deleting a file can only lower the duplicate count of the files
+        // that were its duplicates, so refetch only those still visible —
+        // never the whole page (non-duplicates can never become duplicates).
+        const visibleIds = new Set(this.files.map((f) => f.id));
+        const stillDuplicateIds = Object.keys(this.duplicateCounts).filter(
+          (id) => visibleIds.has(id),
+        );
+        if (stillDuplicateIds.length > 0) {
+          this.refreshDuplicateCounts(stillDuplicateIds);
+        }
         return;
       }
 
@@ -455,6 +464,9 @@ export default {
     },
     async _requestFilesPage({ accountId, folderId, page, pageSize }) {
       const serverUrl = Config.sync.SERVER_URL;
+      // Compute the cache key before awaiting: the filters it encodes can
+      // change while the request is in flight, which would mis-key the entry.
+      const pageKey = this._filesPageKey(accountId, folderId, page, pageSize);
       const params = new URLSearchParams({
         includeSubFolders: String(this.includeSubFolders),
         sortOrder: this.sortOrder,
@@ -466,19 +478,18 @@ export default {
         `${serverUrl}/accounts/${accountId}/folders/${folderId}/files-recursive?${params}`,
         await AuthService.getAuthHeader(),
       );
-      const result = {
-        files: res.data.files || [],
-        total: res.data.total || 0,
-      };
-      // Persist page to IndexedDB for instant revisit
+      const files = res.data.files || [];
+      const total = res.data.total || 0;
+      // Persist a copy without signed URLs: they expire after ~1 h while the
+      // cache entry lives just as long, so rehydrated pages would show broken
+      // images. The caller keeps the fresh URLs for the live UI.
       localCache
-        .put(
-          "fileMetadata",
-          this._filesPageKey(accountId, folderId, page, pageSize),
-          result,
-        )
+        .put("fileMetadata", pageKey, {
+          files: MediaUrls.withoutSignedUrlsInFiles(files),
+          total,
+        })
         .catch(() => {});
-      return result;
+      return { files, total };
     },
     scheduleDuplicateCountLoad(newFiles) {
       if (!this.currentAccountId || !newFiles || newFiles.length === 0) {
@@ -522,7 +533,7 @@ export default {
       });
     },
     async fetchFiles(accountId, folderId, forceLoading = false) {
-      const requestEtag = new Date().toISOString();
+      const seq = ++this._requestSeq;
       const isFolderChange =
         this.currentAccountId !== accountId ||
         this.currentFolderId !== folderId;
@@ -535,11 +546,11 @@ export default {
         this.currentPage = 0;
         this.hasMore = false;
         this.loading = true;
+        this.loadingMore = false;
         if (this.$refs.fileList) {
           this.$refs.fileList.scrollTop = 0;
         }
       }
-      this.requestEtag = requestEtag;
 
       // Fire API request immediately — don't block on IndexedDB
       const apiPromise = this._requestFilesPage({
@@ -556,24 +567,22 @@ export default {
           this._filesPageKey(accountId, folderId, 0, this.pageSize),
           TTL.FILE_METADATA,
         );
-        if (
-          cached &&
-          this.requestEtag === requestEtag &&
-          this.files.length === 0
-        ) {
-          this.outtakesCount = this._markOuttakes(cached.files);
-          this.files = cached.files;
+        if (cached && seq === this._requestSeq && this.files.length === 0) {
+          // Legacy cache entries may still hold signed URLs: strip them.
+          const cachedFiles = MediaUrls.withoutSignedUrlsInFiles(cached.files);
+          this.outtakesCount = this._markOuttakes(cachedFiles);
+          this.files = cachedFiles;
           this.currentPage = 0;
           this.hasMore = cached.total > this.pageSize;
           this.loading = false; // show cached files immediately
-          this.scheduleDuplicateCountLoad(cached.files);
+          this.scheduleDuplicateCountLoad(cachedFiles);
         }
       }
 
       // Wait for the API to finish (fresh data overwrites cache)
       try {
         const { files: newFiles, total } = await apiPromise;
-        if (this.requestEtag === requestEtag) {
+        if (seq === this._requestSeq) {
           this.outtakesCount = this._markOuttakes(newFiles);
           this.files = newFiles;
           this.currentPage = 0;
@@ -583,28 +592,36 @@ export default {
       } catch (err) {
         handleError(err);
       } finally {
-        // Only the latest request may clear the loading flag: a stale
+        // Only the latest request may clear the loading flags: a stale
         // response must not reset the state of a newer fetch.
-        if (this.requestEtag === requestEtag) {
-          this.requestEtag = "";
+        if (seq === this._requestSeq) {
           this.loading = false;
+          this.loadingMore = false;
         }
       }
-      this.folder = find(FoldersStore().folders, { id: folderId }) || {};
+      if (seq === this._requestSeq) {
+        this.folder = find(FoldersStore().folders, { id: folderId }) || {};
+      }
     },
     async loadMoreFiles() {
       if (!this.hasMore || this.loadingMore || this.loading) {
         return;
       }
+      const seq = ++this._requestSeq;
       this.loadingMore = true;
+      // Capture the request target so a refresh racing an append cannot
+      // rewind currentPage or append to the wrong folder.
+      const accountId = this.currentAccountId;
+      const folderId = this.currentFolderId;
       const nextPage = this.currentPage + 1;
       try {
         const { files: newFiles, total } = await this._requestFilesPage({
-          accountId: this.currentAccountId,
-          folderId: this.currentFolderId,
+          accountId,
+          folderId,
           page: nextPage,
           pageSize: this.pageSize,
         });
+        if (seq !== this._requestSeq) return;
         this.outtakesCount += this._markOuttakes(newFiles);
         this.files = [...this.files, ...newFiles];
         this.currentPage = nextPage;
@@ -613,23 +630,30 @@ export default {
       } catch (err) {
         handleError(err);
       } finally {
-        this.loadingMore = false;
+        if (seq === this._requestSeq) {
+          this.loadingMore = false;
+        }
       }
     },
     async fetchFilesSilent() {
       if (!this.currentAccountId || !this.currentFolderId) return;
+      const seq = ++this._requestSeq;
+      const accountId = this.currentAccountId;
+      const folderId = this.currentFolderId;
+      const lastPage = this.currentPage;
       try {
         // The server caps pageSize at 200: fetch the visible pages one by one
         // instead of asking for a growing unlimited page size.
         const newFiles = [];
         let total = 0;
-        for (let page = 0; page <= this.currentPage; page++) {
+        for (let page = 0; page <= lastPage; page++) {
           const result = await this._requestFilesPage({
-            accountId: this.currentAccountId,
-            folderId: this.currentFolderId,
+            accountId,
+            folderId,
             page,
             pageSize: this.pageSize,
           });
+          if (seq !== this._requestSeq) return;
           newFiles.push(...result.files);
           total = result.total;
           if (result.files.length < this.pageSize) break;
@@ -640,6 +664,11 @@ export default {
         this.scheduleDuplicateCountLoad(newFiles);
       } catch (err) {
         handleError(err);
+      } finally {
+        if (seq === this._requestSeq) {
+          this.loading = false;
+          this.loadingMore = false;
+        }
       }
     },
     async clickedRefresh() {
@@ -830,7 +859,10 @@ export default {
             text: "Moved to Trash",
           });
         })
-        .catch(handleError);
+        .catch((err) => {
+          SyncStore().clearFilesAsPending(fileIdList);
+          handleError(err);
+        });
     },
     clickedDeleteFolder() {
       const parentFolder = FoldersStore().getParentFolder(this.folder);

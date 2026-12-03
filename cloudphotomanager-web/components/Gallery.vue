@@ -13,7 +13,7 @@
         :key="file.id"
         :file="file"
         :enableSelection="enableSelection"
-        :selectedFiles="selectedFiles"
+        :selectedIds="selectedIds"
         :duplicateCount="duplicateCounts[file.id] || 0"
         :showFolder="showFolder"
         @onFileSelected="onFileSelected"
@@ -70,6 +70,13 @@ export default {
       topSpacerHeight: 0,
       bottomSpacerHeight: 0,
     };
+  },
+  computed: {
+    // One Set per selection change instead of a per-cell findIndex over the
+    // whole selected list (search can render thousands of rows).
+    selectedIds() {
+      return new Set(this.selectedFiles.map((f) => f.id));
+    },
   },
   watch: {
     files: {

@@ -125,6 +125,7 @@ export default {
       cells: [],
       // Cell dialog state
       cellDialogOpen: false,
+      cellRequestId: 0,
       selectedCell: null,
       cellFiles: [],
       cellBbox: null,
@@ -267,6 +268,11 @@ export default {
     onAccountSelected(event) {
       const accountChanged = this.currentAccountId !== event.id;
       this.currentAccountId = event.id;
+      // A dialog opened for the previous account must not repopulate itself
+      // with the new account's files: close it on account switch.
+      if (accountChanged && this.cellDialogOpen) {
+        this.closeCellDialog();
+      }
       // Restore the previously browsed view for this account unless the URL
       // carries explicit coordinates (deep link precedence).
       const queryView = parseMapView(this.$route.query);
@@ -427,6 +433,7 @@ export default {
       return `hsl(${hue}, 75%, 50%)`;
     },
     async openCellDialog(cell) {
+      const requestId = ++this.cellRequestId;
       if (typeof document !== "undefined") {
         this.restoreFocusElement =
           document.activeElement instanceof HTMLElement
@@ -447,18 +454,25 @@ export default {
           { filters: { geoBox } },
           await AuthService.getAuthHeader(),
         );
+        // Discard a response superseded by a newer open or a close.
+        if (requestId !== this.cellRequestId) return;
         this.cellFiles = res.data.files || [];
       } catch (err) {
         handleError(err);
       } finally {
-        this.loadingCell = false;
+        if (requestId === this.cellRequestId) {
+          this.loadingCell = false;
+        }
       }
     },
     closeCellDialog() {
+      // Invalidate any in-flight cell request so it cannot repopulate us.
+      this.cellRequestId += 1;
       this.cellDialogOpen = false;
       this.selectedCell = null;
       this.cellBbox = null;
       this.cellFiles = [];
+      this.loadingCell = false;
       // Give focus back to the marker (or control) that opened the dialog.
       if (
         this.restoreFocusElement &&

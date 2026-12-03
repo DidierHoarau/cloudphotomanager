@@ -1,3 +1,4 @@
+import { defineStore, acceptHMRUpdate } from "pinia";
 import { AuthService } from "~~/services/AuthService";
 import Config from "~~/services/Config";
 import { handleError } from "~~/services/EventBus";
@@ -69,7 +70,15 @@ export const AccountsStore = defineStore("AccountsStore", {
             // Never overwrite with empty results (guards against API hiccups)
             if (accounts.length > 0) {
               this.accounts = accounts;
-              this.accountSelected = accounts[0].id;
+              // Keep the chosen account across background fetches: only fall
+              // back to the first account when none is selected yet or the
+              // selected one is no longer present.
+              if (
+                !this.accountSelected ||
+                !accounts.some((a) => a.id === this.accountSelected)
+              ) {
+                this.accountSelected = accounts[0].id;
+              }
               // Persist to IndexedDB for next visit
               await localCache.put("accounts", CACHE_KEY, this.accounts);
             }

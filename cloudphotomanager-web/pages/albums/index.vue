@@ -68,6 +68,7 @@
 <script>
 import { AlbumService } from "~~/services/AlbumService";
 import { handleError } from "~~/services/EventBus";
+import { MediaUrls } from "~~/services/MediaUrls";
 import { localCache, TTL } from "~~/services/LocalCache";
 
 export default {
@@ -110,12 +111,20 @@ export default {
         TTL.ALBUMS,
       );
       if (Array.isArray(cached) && this.albums.length === 0) {
-        this.albums = cached;
+        // Covers carry signed URLs that expire: strip them on read (covers
+        // both fresh writes and legacy entries already in IndexedDB).
+        this.albums = cached.map((album) =>
+          MediaUrls.withoutSignedUrlsInAlbum(album),
+        );
         this.loading = false;
       }
       try {
         this.albums = await AlbumService.list(this.accountId);
-        await localCache.put("albums", cacheKey, this.albums);
+        await localCache.put(
+          "albums",
+          cacheKey,
+          this.albums.map((album) => MediaUrls.withoutSignedUrlsInAlbum(album)),
+        );
       } catch (err) {
         if (!Array.isArray(cached)) {
           handleError(err);
