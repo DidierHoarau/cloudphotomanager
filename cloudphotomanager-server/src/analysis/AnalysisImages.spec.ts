@@ -1,30 +1,36 @@
-import { pipeline } from "@huggingface/transformers";
 import { StandardTracer } from "@devopsplaybook.io/otel-utils";
 import { Config } from "../Config";
 import { OTelSetTracer } from "../OTelContext";
 import {
   AnalysisImagesGetLabels,
   AnalysisImagesInit,
+  AnalysisImagesIsModelError,
+  AnalysisImagesModelError,
 } from "./AnalysisImages";
+import { AnalysisImagesWorkerClient } from "./AnalysisImagesWorkerClient";
 
-jest.mock("@huggingface/transformers", () => ({
-  pipeline: jest.fn(),
-  env: {},
+jest.mock("./AnalysisImagesWorkerClient", () => ({
+  AnalysisImagesWorkerClient: jest.fn(),
 }));
-const mockedPipeline = pipeline as jest.Mock;
+
+const MockedClient = AnalysisImagesWorkerClient as unknown as jest.Mock;
+const mockConfigure = jest.fn();
+const mockClassify = jest.fn();
+const mockDispose = jest.fn();
 
 function buildConfig(fields: {
   IMAGE_CLASSIFICATION_ENABLED: boolean;
-  IMAGE_CLASSIFICATION_MODEL: string;
+  IMAGE_CLASSIFICATION_MODEL?: string;
 }): Config {
   return {
     IMAGE_CLASSIFICATION_ENABLED: fields.IMAGE_CLASSIFICATION_ENABLED,
-    IMAGE_CLASSIFICATION_MODEL: fields.IMAGE_CLASSIFICATION_MODEL,
+    IMAGE_CLASSIFICATION_MODEL:
+      fields.IMAGE_CLASSIFICATION_MODEL ?? "Xenova/efficientnet-b0",
     VERSION: "0.0.0",
   } as unknown as Config;
 }
 
-describe("AnalysisImagesGetLabels", () => {
+describe("AnalysisImages", () => {
   beforeAll(() => {
     OTelSetTracer(
       new StandardTracer({
@@ -35,18 +41,21 @@ describe("AnalysisImagesGetLabels", () => {
   });
 
   beforeEach(() => {
-    mockedPipeline.mockReset();
+    MockedClient.mockReset();
+    mockConfigure.mockReset();
+    mockClassify.mockReset();
+    mockDispose.mockReset().mockResolvedValue(undefined);
+    MockedClient.mockImplementation(() => ({
+      configure: mockConfigure,
+      classify: mockClassify,
+      dispose: mockDispose,
+    }));
   });
 
-  // Runs first on purpose: the module-level pipeline cache persists for the
-  // whole file, and the disabled case must prove no pipeline is ever created.
-  it("returns no labels and never loads the model when classification is disabled", async () => {
+  it("returns no labels and never calls the client when classification is disabled", async () => {
     await AnalysisImagesInit(
       undefined as any,
-      buildConfig({
-        IMAGE_CLASSIFICATION_ENABLED: false,
-        IMAGE_CLASSIFICATION_MODEL: "Xenova/efficientnet-b0",
-      }),
+      buildConfig({ IMAGE_CLASSIFICATION_ENABLED: false }),
     );
 
     const labels = await AnalysisImagesGetLabels(
@@ -55,16 +64,11 @@ describe("AnalysisImagesGetLabels", () => {
     );
 
     expect(labels).toEqual([]);
-    expect(mockedPipeline).not.toHaveBeenCalled();
+    expect(mockClassify).not.toHaveBeenCalled();
   });
 
-  it("loads the configured model and returns its labels when enabled", async () => {
-    const fakePipe = jest.fn().mockResolvedValue([
-      { label: "dog", score: 0.9 },
-      { label: "animal", score: 0.7 },
-      { label: "grass", score: 0.4 },
-    ]);
-    mockedPipeline.mockResolvedValue(fakePipe);
+  it("configures the worker client and delegates classification when enabled", async () => {
+    mockClassify.mockResolvedValue([{ label: "dog", score: 0.9 }]);
     await AnalysisImagesInit(
       undefined as any,
       buildConfig({
@@ -78,16 +82,43 @@ describe("AnalysisImagesGetLabels", () => {
       "/tmp/photo.jpg",
     );
 
-    expect(mockedPipeline).toHaveBeenCalledTimes(1);
-    expect(mockedPipeline).toHaveBeenCalledWith(
-      "image-classification",
-      "Xenova/efficientnet-b0",
+    expect(mockConfigure).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "Xenova/efficientnet-b0" }),
     );
-    expect(fakePipe).toHaveBeenCalledWith("/tmp/photo.jpg", { top_k: 5 });
-    expect(labels).toEqual([
-      { label: "dog", score: 0.9 },
-      { label: "animal", score: 0.7 },
-      { label: "grass", score: 0.4 },
-    ]);
+    expect(mockClassify).toHaveBeenCalledWith("/tmp/photo.jpg");
+    expect(labels).toEqual([{ label: "dog", score: 0.9 }]);
+  });
+
+  it("propagates a model error from the worker client", async () => {
+    const modelError = new AnalysisImagesModelError("model unavailable");
+    mockClassify.mockRejectedValue(modelError);
+    await AnalysisImagesInit(
+      undefined as any,
+      buildConfig({ IMAGE_CLASSIFICATION_ENABLED: true }),
+    );
+
+    let caught: unknown;
+    try {
+      await AnalysisImagesGetLabels(undefined as any, "/tmp/photo.jpg");
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBe(modelError);
+    expect(AnalysisImagesIsModelError(caught)).toBe(true);
+  });
+
+  it("disposes the previous client on re-init", async () => {
+    await AnalysisImagesInit(
+      undefined as any,
+      buildConfig({ IMAGE_CLASSIFICATION_ENABLED: true }),
+    );
+    mockDispose.mockClear();
+    await AnalysisImagesInit(
+      undefined as any,
+      buildConfig({ IMAGE_CLASSIFICATION_ENABLED: true }),
+    );
+
+    expect(mockDispose).toHaveBeenCalledTimes(1);
   });
 });
