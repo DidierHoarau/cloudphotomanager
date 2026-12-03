@@ -230,6 +230,25 @@ describe("TrashRoutes", () => {
     expect(ok.statusCode).toBe(200);
   });
 
+  it("rejects restore and purge without a fileIdList with 400", async () => {
+    for (const action of ["restore", "purge"]) {
+      const noBody = await ctx.fastify.inject({
+        method: "POST",
+        url: `/api/accounts/${accountA.id}/trash/${action}`,
+        headers: routeSpecAuthHeaders(tokenAdmin),
+      });
+      expect(noBody.statusCode).toBe(400);
+
+      const notAnArray = await ctx.fastify.inject({
+        method: "POST",
+        url: `/api/accounts/${accountA.id}/trash/${action}`,
+        headers: routeSpecAuthHeaders(tokenAdmin),
+        payload: { fileIdList: "nope" },
+      });
+      expect(notAnArray.statusCode).toBe(400);
+    }
+  });
+
   it("GET /trash respects folder permissions and purge requires auth", async () => {
     // userP has ro_recursive on /p: only /p files are visible.
     const userPList = await ctx.fastify.inject({

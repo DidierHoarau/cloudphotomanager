@@ -80,6 +80,8 @@ export async function routeSpecSetup(): Promise<RouteSpecContext> {
     TRASH_RETENTION_DAYS: 30,
     MEDIA_URL_TTL_SECONDS: 3600,
     MEDIA_CACHE_SECONDS: 300,
+    COOKIE_SECURE: "auto",
+    SETUP_TOKEN: "",
   };
 
   const syncQueue = await import("../sync/SyncQueue");
@@ -115,6 +117,9 @@ export async function routeSpecSetup(): Promise<RouteSpecContext> {
   );
   const { RoutesFileOperationsFavorite } = await import(
     "../files/RoutesFileOperationsFavorite"
+  );
+  const { RoutesFileOperationsRebuildCache } = await import(
+    "../files/RoutesFileOperationsRebuildCache"
   );
   const { RoutesFileOperationsRename } = await import(
     "../files/RoutesFileOperationsRename"
@@ -155,7 +160,7 @@ export async function routeSpecSetup(): Promise<RouteSpecContext> {
   StandardTracerFastifyRegisterHooks(fastify, OTelTracer(), OTelLogger(), {
     ignoreList: [],
   });
-  await fastify.register(new UserRoutes().getRoutes, {
+  await fastify.register(new UserRoutes(config as any).getRoutes, {
     prefix: "/api/users",
   });
   await fastify.register(new AccountRoutes(config.DATA_DIR).getRoutes, {
@@ -172,6 +177,10 @@ export async function routeSpecSetup(): Promise<RouteSpecContext> {
   });
   await fastify.register(new RoutesFileOperationsFavorite().getRoutes, {
     prefix: "/api/accounts/:accountId/files/batch/operations/fileFavorite",
+  });
+  await fastify.register(new RoutesFileOperationsRebuildCache().getRoutes, {
+    prefix:
+      "/api/accounts/:accountId/files/batch/operations/fileCacheDelete",
   });
   await fastify.register(new RoutesFileOperationsRename().getRoutes, {
     prefix: "/api/accounts/:accountId/files/batch/operations/fileRename",

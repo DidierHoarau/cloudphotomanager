@@ -1,15 +1,20 @@
 import { OTelRequestSpan } from "@devopsplaybook.io/otel-utils-fastify";
 import { FastifyInstance } from "fastify";
+import * as crypto from "crypto";
+import { Config } from "../Config";
 import { User } from "../model/User";
 import { UserPermission } from "../model/UserPermission";
 import {
+  AuthCookieSecure,
   AuthGenerateJWT,
   AuthGetUserSession,
   AuthIsAdmin,
   AuthRenewSessionIfDue,
+  AuthSessionCookieName,
   AuthSessionCookieOptions,
 } from "./Auth";
 import {
+  UserDataAddFirstStatement,
   UserDataAddStatement,
   UserDataBumpTokenVersion,
   UserDataDeleteStatement,
@@ -20,6 +25,7 @@ import {
 } from "./UserData";
 import {
   UserPasswordCheckPassword,
+  UserPasswordDummyCheckPassword,
   UserPasswordSetPassword,
 } from "./UserPassword";
 import { UserPasswordValidate } from "./UserPasswordPolicy";
@@ -41,8 +47,31 @@ const logger = OTelLogger().createModuleLogger("UserRoutes");
 const LOGIN_MAX_ATTEMPTS = 20;
 const PASSWORD_CHANGE_MAX_ATTEMPTS = 10;
 
+// Length-checked constant-time comparison of the bootstrap setup token.
+function UserSetupTokenMatches(
+  expectedToken: string,
+  headerValue: string | string[] | undefined,
+): boolean {
+  const provided = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (!provided) {
+    return false;
+  }
+  const expected = Buffer.from(expectedToken);
+  const received = Buffer.from(provided);
+  if (expected.length !== received.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expected, received);
+}
+
 export class UserRoutes {
   //
+  constructor(private readonly config: Config) {
+    // Fastify invokes getRoutes detached (as a plugin): bind so the handlers
+    // can reach the instance config.
+    this.getRoutes = this.getRoutes.bind(this);
+  }
+
   public async getRoutes(fastify: FastifyInstance): Promise<void> {
     //
     fastify.get("/status/initialization", async (req, res) => {
@@ -61,13 +90,18 @@ export class UserRoutes {
       };
     }>("/session", async (req, res) => {
       const span = OTelRequestSpan(req);
+      const secure = AuthCookieSecure(req);
       let user: User;
       // From token
       const userSession = await AuthGetUserSession(req);
       if (userSession.isAuthenticated) {
         user = await UserDataGet(span, userSession.userId);
         const token = await AuthGenerateJWT(span, user);
-        (res as any).setCookie("token", token, AuthSessionCookieOptions());
+        (res as any).setCookie(
+          AuthSessionCookieName(secure),
+          token,
+          AuthSessionCookieOptions(secure),
+        );
         // Do not echo the token when the session came from the httpOnly
         // cookie: a script calling this endpoint would otherwise be able to
         // read a usable bearer token back out. API clients using the
@@ -79,43 +113,50 @@ export class UserRoutes {
       }
 
       // From User/Pass
-      if (!req.body.name) {
+      const name = req.body?.name;
+      const password = req.body?.password;
+      if (!name) {
         return res.status(400).send({ error: "Missing: Name" });
       }
-      if (!req.body.password) {
+      if (!password) {
         return res.status(400).send({ error: "Missing: Password" });
       }
       // Throttle keyed by IP + lowercased name: a single account cannot be
       // brute-forced even when the attacker rotates IPs partially, and a
       // shared IP does not lock out other users.
       const throttle = LoginThrottleHit(
-        `login:${req.ip || "unknown"}:${req.body.name.toLowerCase()}`,
+        `login:${req.ip || "unknown"}:${name.toLowerCase()}`,
         LOGIN_MAX_ATTEMPTS,
       );
       if (!throttle.allowed) {
         logger.warn(
-          `Login throttled for ${req.body.name} from ${req.ip || "unknown"}`,
+          `Login throttled for ${name} from ${req.ip || "unknown"}`,
           span,
         );
         res.header("Retry-After", String(throttle.retryAfterSeconds));
         return res.status(429).send({ error: "Too Many Attempts" });
       }
-      user = await UserDataGetByName(span, req.body.name);
+      user = await UserDataGetByName(span, name);
       if (!user) {
+        // Compare against a dummy hash so an unknown user costs the same
+        // bcrypt work as a known one (no timing-based username enumeration).
+        await UserPasswordDummyCheckPassword(password);
         logger.warn(
-          `Login failed for unknown user ${req.body.name} from ${req.ip || "unknown"}`,
+          `Login failed for unknown user ${name} from ${req.ip || "unknown"}`,
           span,
         );
         return res.status(403).send({ error: "Authentication Failed" });
-      } else if (
-        await UserPasswordCheckPassword(span, user, req.body.password)
-      ) {
+      } else if (await UserPasswordCheckPassword(span, user, password)) {
         const token = await AuthGenerateJWT(span, user);
-        (res as any).setCookie("token", token, AuthSessionCookieOptions());
+        (res as any).setCookie(
+          AuthSessionCookieName(secure),
+          token,
+          AuthSessionCookieOptions(secure),
+        );
         return res.status(201).send({ success: true, token });
       } else {
         logger.warn(
-          `Login failed for ${req.body.name} from ${req.ip || "unknown"}`,
+          `Login failed for ${name} from ${req.ip || "unknown"}`,
           span,
         );
         return res.status(403).send({ error: "Authentication Failed" });
@@ -150,6 +191,7 @@ export class UserRoutes {
         SyncRoutesCloseUserSockets(userSession.userId);
       }
       (res as any).clearCookie("token", { path: "/" });
+      (res as any).clearCookie("__Host-token", { path: "/", secure: true });
       return res.status(200).send({});
     });
 
@@ -169,48 +211,85 @@ export class UserRoutes {
       };
     }>("/", async (req, res) => {
       const span = OTelRequestSpan(req);
-      let isInitialized = true;
-      if ((await UserDataList(span)).length === 0) {
-        isInitialized = false;
-      }
+      const isInitialized = (await UserDataList(span)).length > 0;
       const userSession = await AuthGetUserSession(req);
-      if (isInitialized && !AuthIsAdmin(userSession)) {
+      const isAdmin = AuthIsAdmin(userSession);
+      if (isInitialized && !isAdmin) {
         return res.status(403).send({ error: "Access Denied" });
       }
+      const name = req.body?.name;
+      const password = req.body?.password;
       const newUser = new User();
-      if (!req.body.name) {
+      if (!name) {
         return res.status(400).send({ error: "Missing: Name" });
       }
-      if (!req.body.password) {
+      if (!password) {
         return res.status(400).send({ error: "Missing: Password" });
       }
-      const passwordError = UserPasswordValidate(req.body.password);
+      const passwordError = UserPasswordValidate(password);
       if (passwordError) {
         return res.status(400).send({ error: passwordError });
       }
-      if (await UserDataGetByName(span, req.body.name)) {
-        return res.status(400).send({ error: "Username Already Exists" });
+      newUser.name = name;
+      await UserPasswordSetPassword(span, newUser, password);
+
+      if (isInitialized) {
+        // Admin creating a regular user.
+        if (await UserDataGetByName(span, newUser.name)) {
+          return res.status(400).send({ error: "Username Already Exists" });
+        }
+        const userPermission = new UserPermission();
+        userPermission.userId = newUser.id;
+        userPermission.info.isAdmin = false;
+        // The user and its permission row must be created atomically.
+        const apply = SqlDbUtilsGetDatabase().transaction(() => {
+          UserDataAddStatement(span, newUser);
+          UserPermissionDataUpdateForUserStatement(
+            span,
+            newUser.id,
+            userPermission,
+          );
+        });
+        apply();
+        return res.status(201).send({});
       }
-      let isAdmin = false;
-      if (!isInitialized) {
-        isAdmin = true;
+
+      // Bootstrap of the first user (the admin). An optional setup token
+      // must match before an unclaimed instance can be claimed.
+      if (this.config.SETUP_TOKEN) {
+        if (
+          !UserSetupTokenMatches(
+            this.config.SETUP_TOKEN,
+            req.headers?.["x-setup-token"],
+          )
+        ) {
+          return res.status(403).send({ error: "Access Denied" });
+        }
       }
-      newUser.name = req.body.name;
-      await UserPasswordSetPassword(span, newUser, req.body.password);
       const userPermission = new UserPermission();
       userPermission.userId = newUser.id;
-      userPermission.info.isAdmin = isAdmin;
-      // The user and its permission row must be created atomically.
-      const apply = SqlDbUtilsGetDatabase().transaction(() => {
-        UserDataAddStatement(span, newUser);
-        UserPermissionDataUpdateForUserStatement(
-          span,
-          newUser.id,
-          userPermission,
-        );
+      userPermission.info.isAdmin = true;
+      // Conditional insert: the row is only written when the users table is
+      // still empty, inside an IMMEDIATE transaction so two concurrent
+      // bootstrap requests cannot both create an admin.
+      let created = false;
+      const applyFirst = SqlDbUtilsGetDatabase().transaction(() => {
+        created = UserDataAddFirstStatement(span, newUser);
+        if (created) {
+          UserPermissionDataUpdateForUserStatement(
+            span,
+            newUser.id,
+            userPermission,
+          );
+        }
       });
-      apply();
-      res.status(201).send({});
+      applyFirst.immediate();
+      if (!created) {
+        return res
+          .status(403)
+          .send({ error: "Initialization already completed" });
+      }
+      return res.status(201).send({});
     });
 
     fastify.delete<{
@@ -275,19 +354,19 @@ export class UserRoutes {
       if (!user) {
         return res.status(404).send({ error: "Not Found" });
       }
-      if (!req.body.password) {
+      const newPassword = req.body?.password;
+      const oldPassword = req.body?.passwordOld;
+      if (!newPassword) {
         return res.status(400).send({ error: "Missing: Password" });
       }
-      const passwordError = UserPasswordValidate(req.body.password);
+      const passwordError = UserPasswordValidate(newPassword);
       if (passwordError) {
         return res.status(400).send({ error: passwordError });
       }
-      if (
-        !(await UserPasswordCheckPassword(span, user, req.body.passwordOld))
-      ) {
+      if (!(await UserPasswordCheckPassword(span, user, oldPassword))) {
         return res.status(403).send({ error: "Old Password Wrong" });
       }
-      await UserPasswordSetPassword(span, user, req.body.password);
+      await UserPasswordSetPassword(span, user, newPassword);
       await UserDataUpdate(span, user);
       // Changing the password revokes every existing session, then the
       // caller gets a fresh credential so it stays logged in.
@@ -295,7 +374,12 @@ export class UserRoutes {
       SyncRoutesCloseUserSockets(user.id);
       const refreshed = await UserDataGet(span, user.id);
       const token = await AuthGenerateJWT(span, refreshed);
-      (res as any).setCookie("token", token, AuthSessionCookieOptions());
+      const secure = AuthCookieSecure(req);
+      (res as any).setCookie(
+        AuthSessionCookieName(secure),
+        token,
+        AuthSessionCookieOptions(secure),
+      );
       if (req.headers?.authorization) {
         return res.status(201).send({ token });
       }
@@ -370,7 +454,12 @@ export class UserRoutes {
       if (req.params.userId === userSession.userId) {
         const refreshed = await UserDataGet(span, userSession.userId);
         const token = await AuthGenerateJWT(span, refreshed);
-        (res as any).setCookie("token", token, AuthSessionCookieOptions());
+        const secure = AuthCookieSecure(req);
+        (res as any).setCookie(
+          AuthSessionCookieName(secure),
+          token,
+          AuthSessionCookieOptions(secure),
+        );
         if (req.headers?.authorization) {
           return res.status(201).send({ token });
         }

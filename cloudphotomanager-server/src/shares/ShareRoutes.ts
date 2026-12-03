@@ -198,6 +198,9 @@ async function ShareZipItemsFor(
         "desc",
         0,
         MAX_BULK_DOWNLOAD_FILES + 1,
+        false,
+        // The share scope is the whole shared subtree: no grant filter.
+        null,
       );
       if (all.total > MAX_BULK_DOWNLOAD_FILES) {
         return {
@@ -452,6 +455,9 @@ export class ShareRoutesPublic {
             sortOrder,
             page,
             pageSize,
+            false,
+            // The share scope is the whole shared subtree: no grant filter.
+            null,
           );
         } else {
           result = await FileDataListByFolderPaginated(

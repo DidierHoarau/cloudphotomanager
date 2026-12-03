@@ -36,3 +36,24 @@ Both knobs are overridable: `NODE_MAX_OLD_SPACE_SIZE` (main process, consumed by
 the pm2 config) and `IMAGE_CLASSIFICATION_WORKER_HEAP_MB` (worker
 `resourceLimits`). The docker-compose example sets no memory limit, so it has no
 mismatch to fix, but the same sizing advice applies when a limit is added.
+
+## HTTPS and session cookies
+
+The session cookie is hardened for HTTPS deployments. `COOKIE_SECURE` selects the
+policy:
+
+| `COOKIE_SECURE` | Behaviour |
+| --------------- | --------- |
+| `auto` (default) | Set the `Secure` attribute and the `__Host-` cookie prefix (`__Host-token`) when the request reached the server over HTTPS — direct TLS or a trusted proxy that sets `X-Forwarded-Proto: https`. Plain-HTTP requests keep the legacy `token` cookie. |
+| `true` | Always use `Secure` + `__Host-`. Choose this behind a TLS-terminating proxy that does not forward `X-Forwarded-Proto`. |
+| `false` | Never use `Secure`. Development / plain-HTTP only. |
+
+The server reads and clears both `__Host-token` and the legacy `token` cookie, so
+switching policies does not log existing users out permanently. If you terminate
+TLS in front of the app (ingress, load balancer, reverse proxy), make sure the
+proxy forwards `X-Forwarded-Proto: https`, otherwise leave the default `auto` and
+set `COOKIE_SECURE=true` explicitly.
+
+`SETUP_TOKEN` optionally protects the one-time first-admin bootstrap: when set,
+the initial admin creation call must send the same value in the `x-setup-token`
+header (compared in constant time). Leave it empty for the default behaviour.

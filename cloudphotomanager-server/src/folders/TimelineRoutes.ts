@@ -63,7 +63,14 @@ export class TimelineRoutes {
       }
       const year = parseInt(req.query.year || "", 10);
       const month = parseInt(req.query.month || "", 10);
-      if (!year || !month || month < 1 || month > 12) {
+      if (
+        !year ||
+        !month ||
+        month < 1 ||
+        month > 12 ||
+        year < 1970 ||
+        year > 2100
+      ) {
         return res
           .status(400)
           .send({ error: "Missing or invalid parameters: year, month" });

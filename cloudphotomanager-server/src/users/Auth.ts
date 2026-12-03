@@ -61,43 +61,41 @@ export async function AuthGenerateJWT(
   }
 }
 
-export async function AuthMustBeAuthenticated(
-  req: any,
-  res: any,
-): Promise<void> {
-  let authenticated = false;
-  if (req.headers.authorization) {
-    try {
-      jwt.verify(req.headers.authorization.split(" ")[1], config.JWT_KEY);
-      authenticated = true;
-    } catch {
-      authenticated = false;
-    }
-  }
-  if (!authenticated) {
-    res.status(403).send({ error: "Access Denied" });
-    throw new Error("Access Denied");
-  }
+// Resolves the raw JWT from the Authorization header (API clients) or from
+// the signed httpOnly session cookie (web app). Both the legacy `token` cookie
+// and the `__Host-token` cookie are accepted so sessions survive a change of
+// the Secure setting.
+interface AuthCookieToken {
+  token: string;
+  cookieName: string;
 }
 
-// Resolves the raw JWT from the Authorization header (API clients) or from
-// the signed httpOnly session cookie (web app).
+export function AuthCookieNames(): string[] {
+  return ["__Host-token", "token"];
+}
+
+function AuthRequestCookieGet(req: any): AuthCookieToken | undefined {
+  for (const cookieName of AuthCookieNames()) {
+    try {
+      const signedToken = req.cookies?.[cookieName];
+      if (signedToken && typeof req.unsignCookie === "function") {
+        const unsigned = req.unsignCookie(signedToken);
+        if (unsigned?.valid) {
+          return { token: unsigned.value, cookieName };
+        }
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 function AuthRequestTokenGet(req: any): string | undefined {
   if (req.headers?.authorization) {
     return req.headers.authorization.split(" ")[1];
   }
-  try {
-    const signedToken = req.cookies?.token;
-    if (signedToken && typeof req.unsignCookie === "function") {
-      const unsigned = req.unsignCookie(signedToken);
-      if (unsigned?.valid) {
-        return unsigned.value;
-      }
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
+  return AuthRequestCookieGet(req)?.token;
 }
 
 export async function AuthGetUserSession(req: any): Promise<UserSession> {
@@ -165,13 +163,34 @@ export function AuthIsAdmin(userSession: UserSession): boolean {
 // Session cookie: not readable by JavaScript (httpOnly) so a XSS cannot
 // exfiltrate the session; lax same-site keeps the SPA same-origin flows;
 // maxAge (seconds, like JWT_VALIDITY_DURATION) makes the cookie persistent
-// across browser restarts and aligned with the JWT validity.
-export function AuthSessionCookieOptions() {
+// across browser restarts and aligned with the JWT validity. `secure` is set
+// whenever the session travels over TLS (see COOKIE_SECURE).
+export function AuthCookieSecure(req: any): boolean {
+  const setting = String(config?.COOKIE_SECURE || "auto").toLowerCase();
+  if (setting === "true") {
+    return true;
+  }
+  if (setting === "false") {
+    return false;
+  }
+  // "auto": the cookie is Secure when Fastify saw the request over HTTPS
+  // (trustProxy:"loopback" makes req.protocol honour the bundled proxy).
+  return req?.protocol === "https";
+}
+
+export function AuthSessionCookieName(secure: boolean): string {
+  // The __Host- prefix hardens the cookie (no Domain, Path=/, Secure); it is
+  // only usable while the cookie is Secure.
+  return secure ? "__Host-token" : "token";
+}
+
+export function AuthSessionCookieOptions(secure: boolean) {
   return {
     path: "/",
     signed: true,
     httpOnly: true,
     sameSite: "lax" as const,
+    secure,
     maxAge: config.JWT_VALIDITY_DURATION,
   };
 }
@@ -189,21 +208,11 @@ export async function AuthRenewSessionIfDue(
   if (req.headers?.authorization) {
     return;
   }
-  let token: string | undefined;
-  try {
-    const signedToken = req.cookies?.token;
-    if (signedToken && typeof req.unsignCookie === "function") {
-      const unsigned = req.unsignCookie(signedToken);
-      if (unsigned?.valid) {
-        token = unsigned.value;
-      }
-    }
-  } catch {
+  const cookieToken = AuthRequestCookieGet(req);
+  if (!cookieToken) {
     return;
   }
-  if (!token) {
-    return;
-  }
+  const token = cookieToken.token;
   let info: jwt.JwtPayload;
   try {
     info = jwt.verify(token, config.JWT_KEY) as jwt.JwtPayload;
@@ -228,6 +237,14 @@ export async function AuthRenewSessionIfDue(
   if (Number(info.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
     return;
   }
+  // Re-issue under the same cookie name so the browser does not end up with
+  // two session cookies; a __Host- cookie stays Secure regardless of config.
+  const secure =
+    AuthCookieSecure(req) || cookieToken.cookieName === "__Host-token";
   const freshToken = await AuthGenerateJWT(context, user);
-  (res as any).setCookie("token", freshToken, AuthSessionCookieOptions());
+  (res as any).setCookie(
+    AuthSessionCookieName(secure),
+    freshToken,
+    AuthSessionCookieOptions(secure),
+  );
 }

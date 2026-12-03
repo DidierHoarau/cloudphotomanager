@@ -26,11 +26,12 @@ export class RoutesFileOperationsDelete {
         return res.status(403).send({ error: "Access Denied" });
       }
 
-      if (!req.body.fileIdList || req.body.fileIdList.length === 0) {
+      const fileIdList = req.body?.fileIdList;
+      if (!Array.isArray(fileIdList) || fileIdList.length === 0) {
         return res.status(400).send({ error: "Missing parameter: fileIdList" });
       }
 
-      for (const fileId of req.body.fileIdList) {
+      for (const fileId of fileIdList) {
         const file = await FileDataGet(span, fileId);
         if (!file) {
           return res.status(404).send({ error: "File not found" });
@@ -42,7 +43,7 @@ export class RoutesFileOperationsDelete {
 
       let trashedCount = 0;
       const trashedFileIds: string[] = [];
-      for (const fileId of req.body.fileIdList) {
+      for (const fileId of fileIdList) {
         const rowsAffected = await FileDataTrash(
           span,
           fileId,

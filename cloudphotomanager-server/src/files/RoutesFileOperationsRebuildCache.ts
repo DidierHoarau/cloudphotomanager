@@ -1,7 +1,9 @@
+import { OTelRequestSpan } from "@devopsplaybook.io/otel-utils-fastify";
 import { FastifyInstance, RequestGenericInterface } from "fastify";
 import { SyncQueueQueueItem } from "../sync/SyncQueue";
 import { SyncQueueItemPriority } from "../model/SyncQueueItemPriority";
 import { AuthGetUserSession, AuthIsAdmin } from "../users/Auth";
+import { FileDataGet } from "./FileData";
 
 export class RoutesFileOperationsRebuildCache {
   //
@@ -16,17 +18,31 @@ export class RoutesFileOperationsRebuildCache {
       };
     }
     fastify.post<PostFilesRequest>("/", async (req, res) => {
+      const span = OTelRequestSpan(req);
       const userSession = await AuthGetUserSession(req);
       if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
 
-      if (!req.body.fileIdList || req.body.fileIdList.length === 0) {
+      const fileIdList = req.body?.fileIdList;
+      if (!Array.isArray(fileIdList) || fileIdList.length === 0) {
         return res.status(400).send({ error: "Missing parameter: fileIdList" });
       }
 
       const accountId = req.params.accountId;
-      for (const fileId of req.body.fileIdList) {
+      // Validate every id before enqueuing anything, like the sibling batch
+      // operations: an unknown id is a 404, an id from another account a 403.
+      for (const fileId of fileIdList) {
+        const file = await FileDataGet(span, fileId);
+        if (!file) {
+          return res.status(404).send({ error: "File not found" });
+        }
+        if (file.accountId !== accountId) {
+          return res.status(403).send({ error: "Access Denied" });
+        }
+      }
+
+      for (const fileId of fileIdList) {
         SyncQueueQueueItem(
           accountId,
           `fileCacheRebuild:${accountId}:${fileId}`,

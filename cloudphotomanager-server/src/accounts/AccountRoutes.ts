@@ -6,6 +6,10 @@ import { OTelLogger } from "../OTelContext";
 import { SchedulerStartAccountSync } from "../sync/Scheduler";
 import { AuthGetUserSession, AuthIsAdmin } from "../users/Auth";
 import {
+  UserPermissionContextFolderIdsGet,
+  UserPermissionContextGet,
+} from "../users/UserPermissionCheck";
+import {
   AccountDataAdd,
   AccountDataDelete,
   AccountDataGet,
@@ -126,6 +130,22 @@ export class AccountRoutes {
         account = await AccountDataGet(span, req.params.accountId);
       } catch {
         return res.status(404).send({ error: "Account Not Found" });
+      }
+      // Metadata of an account the caller has no grant on is not disclosed:
+      // only admins and users with a grant (any scope) may read it.
+      if (!AuthIsAdmin(userSession)) {
+        const permissionContext = await UserPermissionContextGet(
+          span,
+          userSession.userId,
+        );
+        const permittedFolderIds = await UserPermissionContextFolderIdsGet(
+          span,
+          permissionContext,
+          req.params.accountId,
+        );
+        if (permittedFolderIds !== null && permittedFolderIds.length === 0) {
+          return res.status(404).send({ error: "Account Not Found" });
+        }
       }
       const capabilities = await AccountCapabilitiesForDefinition(
         span,

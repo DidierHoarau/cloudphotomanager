@@ -131,6 +131,15 @@ describe("TimelineRoutes", () => {
       headers: routeSpecAuthHeaders(tokenAdmin),
     });
     expect(badYear.statusCode).toBe(400);
+
+    for (const year of ["1900", "10000"]) {
+      const outOfRange = await ctx.fastify.inject({
+        method: "GET",
+        url: timelineUrl(`year=${year}&month=3`),
+        headers: routeSpecAuthHeaders(tokenAdmin),
+      });
+      expect(outOfRange.statusCode).toBe(400);
+    }
   });
 
   it("rejects invalid pagination parameters with 400", async () => {

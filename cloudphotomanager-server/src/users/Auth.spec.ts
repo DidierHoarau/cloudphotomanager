@@ -44,6 +44,7 @@ describe("Auth", () => {
       JWT_VALIDITY_DURATION: 3600,
       JWT_KEY: "",
       VERSION: "0.0.0",
+      COOKIE_SECURE: "auto",
     } as unknown as Config;
   });
 
@@ -168,12 +169,43 @@ describe("Auth", () => {
 
   describe("AuthSessionCookieOptions", () => {
     it("derives the cookie Max-Age from the JWT validity duration", () => {
-      const options = auth.AuthSessionCookieOptions();
+      const options = auth.AuthSessionCookieOptions(false);
       expect(options.maxAge).toBe(config.JWT_VALIDITY_DURATION);
       expect(options.httpOnly).toBe(true);
       expect(options.sameSite).toBe("lax");
       expect(options.signed).toBe(true);
       expect(options.path).toBe("/");
+      expect(options.secure).toBe(false);
+    });
+
+    it("sets Secure when asked", () => {
+      expect(auth.AuthSessionCookieOptions(true).secure).toBe(true);
+    });
+
+    it("names the cookie __Host-token only while Secure", () => {
+      expect(auth.AuthSessionCookieName(true)).toBe("__Host-token");
+      expect(auth.AuthSessionCookieName(false)).toBe("token");
+      expect(auth.AuthCookieNames()).toEqual(["__Host-token", "token"]);
+    });
+
+    it("resolves AuthCookieSecure from the config and the request protocol", async () => {
+      // Re-bind the module config to this instance (an earlier test pointed it
+      // at a cloned "restarted" config object).
+      await auth.AuthInit(span, config);
+      const previous = config.COOKIE_SECURE;
+      try {
+        (config as any).COOKIE_SECURE = "auto";
+        expect(auth.AuthCookieSecure({ protocol: "https" })).toBe(true);
+        expect(auth.AuthCookieSecure({ protocol: "http" })).toBe(false);
+
+        (config as any).COOKIE_SECURE = "true";
+        expect(auth.AuthCookieSecure({ protocol: "http" })).toBe(true);
+
+        (config as any).COOKIE_SECURE = "false";
+        expect(auth.AuthCookieSecure({ protocol: "https" })).toBe(false);
+      } finally {
+        (config as any).COOKIE_SECURE = previous;
+      }
     });
   });
 
@@ -219,13 +251,38 @@ describe("Auth", () => {
       expect(setCookieCalls).toHaveLength(1);
       const [name, freshToken, options] = setCookieCalls[0];
       expect(name).toBe("token");
-      expect(options).toEqual(auth.AuthSessionCookieOptions());
+      expect(options).toEqual(auth.AuthSessionCookieOptions(false));
       const freshInfo = jwt.verify(
         freshToken,
         config.JWT_KEY,
       ) as jwt.JwtPayload;
       expect(freshInfo.userId).toBe(user.id);
       expect(freshInfo.iat).toBeGreaterThan(nowSeconds - 2000);
+    });
+
+    it("renews a __Host-token cookie under the same Secure name", async () => {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const agedToken = jwt.sign(
+        {
+          iat: nowSeconds - 2000,
+          exp: nowSeconds + 1600,
+          userId: user.id,
+          userName: user.name,
+        },
+        config.JWT_KEY,
+      );
+      const req = {
+        headers: {},
+        cookies: { "__Host-token": "signed-value" },
+        unsignCookie: () => ({ valid: true, value: agedToken }),
+      };
+
+      await auth.AuthRenewSessionIfDue(span, req, fakeRes());
+
+      expect(setCookieCalls).toHaveLength(1);
+      const [name, , options] = setCookieCalls[0];
+      expect(name).toBe("__Host-token");
+      expect(options.secure).toBe(true);
     });
 
     it("does not renew a fresh cookie session", async () => {
