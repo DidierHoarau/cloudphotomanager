@@ -13,6 +13,7 @@ import sharp from "sharp";
 import { OTelSetTracer, OTelTracer } from "../OTelContext";
 import type { Config } from "../Config";
 import { ThumbnailNotAvailableError } from "../accounts/oneDrive/OneDriveFileOperations";
+import { SystemCommand } from "../SystemCommand";
 import { AccountDefinition } from "../model/AccountDefinition";
 import { File } from "../model/File";
 import { Folder } from "../model/Folder";
@@ -413,6 +414,21 @@ describe("SyncFileCache poison-file retry loop", () => {
     expect(failure.accountName).toBe("acct-missing-file");
   });
 
+  it("skips the cache check when the file row disappeared before the check ran", async () => {
+    const accountDefinition = await createAccount("acct-check-async-gone");
+    const queueBefore = queueRows().length;
+
+    // Routes call this after queueing; the row can be deleted in between.
+    await expect(
+      syncFileCache.SyncFileCacheCheckAsync(
+        accountDefinition.id,
+        "no-such-file-for-check-async",
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(queueRows().length).toBe(queueBefore);
+  });
+
   it("records a failure with the bare filename when the folder row is gone", async () => {
     const accountDefinition = await createAccount("acct-missing-folder");
     const folder = await createFolder(
@@ -731,6 +747,106 @@ describe("SyncFileCache poison-file retry loop", () => {
       file.id,
     );
     expect(fs.existsSync(path.join(cacheDir, "thumbnail.webp"))).toBe(false);
+  }, 20000);
+
+  it("probes the downloaded bytes and converts HEIC content through the raw tool", async () => {
+    const accountDefinition = await createAccount("acct-heic-probe");
+    const folder = await createFolder(accountDefinition.id, "photos-heic-probe");
+    const file = await createImageFile(
+      accountDefinition.id,
+      folder,
+      "mvimg.jpg",
+      true,
+    );
+    const account =
+      await accountFactory.AccountFactoryGetAccountImplementation(
+        accountDefinition.id,
+      );
+    jest
+      .spyOn(account, "downloadThumbnail")
+      .mockRejectedValue(new ThumbnailNotAvailableError(file.idCloud, 406));
+    // HEIC content hidden behind a .jpg extension (Samsung MVIMG pattern).
+    const heicBytes = Buffer.alloc(12);
+    heicBytes.writeUInt32BE(0x18, 0);
+    heicBytes.write("ftypheic", 4, "ascii");
+    jest
+      .spyOn(account, "downloadFile")
+      .mockImplementation(async (_span, _file, destFolder, destName) => {
+        await fs.writeFile(path.join(destFolder, destName), heicBytes);
+      });
+    const executeFileMock = jest
+      .spyOn(SystemCommand, "executeFile")
+      .mockImplementation(async (_binary, args) => {
+        const jpeg = await sharp({
+          create: {
+            width: 8,
+            height: 8,
+            channels: 3,
+            background: { r: 1, g: 2, b: 3 },
+          },
+        })
+          .jpeg()
+          .toBuffer();
+        await fs.writeFile(args[1], jpeg);
+        return "";
+      });
+
+    try {
+      await syncFileCache.syncThumbnail(account, file);
+
+      expect(executeFileMock).toHaveBeenCalledTimes(1);
+      expect(executeFileMock.mock.calls[0][0]).toContain(
+        "tools-image-convert-raw.sh",
+      );
+      const cacheDir = await fileData.FileDataGetFileCacheDir(
+        span,
+        accountDefinition.id,
+        file.id,
+      );
+      expect(fs.existsSync(path.join(cacheDir, "thumbnail.webp"))).toBe(true);
+    } finally {
+      executeFileMock.mockRestore();
+    }
+  }, 20000);
+
+  it("does not run the raw conversion for JPEG content behind a non-HEIC name", async () => {
+    const accountDefinition = await createAccount("acct-jpeg-probe");
+    const folder = await createFolder(accountDefinition.id, "photos-jpeg-probe");
+    const file = await createImageFile(
+      accountDefinition.id,
+      folder,
+      "plain.jpg",
+      true,
+    );
+    const account =
+      await accountFactory.AccountFactoryGetAccountImplementation(
+        accountDefinition.id,
+      );
+    jest
+      .spyOn(account, "downloadThumbnail")
+      .mockRejectedValue(new ThumbnailNotAvailableError(file.idCloud, 406));
+    jest
+      .spyOn(account, "downloadFile")
+      .mockImplementation(async (_span, sourceFile, destFolder, destName) => {
+        await fs.copy(sourceFile.idCloud, path.join(destFolder, destName));
+      });
+    const executeFileMock = jest
+      .spyOn(SystemCommand, "executeFile")
+      .mockResolvedValue("");
+
+    try {
+      await syncFileCache.syncThumbnail(account, file);
+
+      expect(executeFileMock).not.toHaveBeenCalled();
+      const cacheDir = await fileData.FileDataGetFileCacheDir(
+        span,
+        accountDefinition.id,
+        file.id,
+      );
+      expect(fs.existsSync(path.join(cacheDir, "thumbnail.webp"))).toBe(true);
+    } finally {
+      executeFileMock.mockRestore();
+    }
   }, 20000);
 
   // Shell-injection regression tests: a hostile filename must reach the

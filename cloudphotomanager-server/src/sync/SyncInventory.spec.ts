@@ -456,4 +456,71 @@ describe("SyncInventory folder reconciliation", () => {
     ).toBeNull();
     expect(await fileData.FileDataGet(span, goneFile.id)).toBeNull();
   }, 30000);
+
+  it("adds several new files and a new subfolder in one reconciliation pass", async () => {
+    const accountDefinition = await createAccount("acct-batch-add");
+    const folder = await createFolder(accountDefinition.id, "photos-batch-add");
+    const account =
+      await accountFactory.AccountFactoryGetAccountImplementation(
+        accountDefinition.id,
+      );
+
+    const rootFilenames = ["batch-a.jpg", "batch-b.jpg", "batch-c.jpg"];
+    for (const filename of rootFilenames) {
+      await sharp({
+        create: {
+          width: 8,
+          height: 8,
+          channels: 3,
+          background: { r: 10, g: 20, b: 30 },
+        },
+      })
+        .jpeg()
+        .toFile(path.join(folder.idCloud, filename));
+    }
+    const subFolderPath = path.join(folder.idCloud, "sub-batch");
+    await fs.ensureDir(subFolderPath);
+    await sharp({
+      create: {
+        width: 8,
+        height: 8,
+        channels: 3,
+        background: { r: 30, g: 20, b: 10 },
+      },
+    })
+      .jpeg()
+      .toFile(path.join(subFolderPath, "nested.jpg"));
+
+    await syncInventory.SyncInventorySyncFolder(account, folder);
+
+    for (const filename of rootFilenames) {
+      const expected = new File(accountDefinition.id, folder.id, filename);
+      const stored = await fileData.FileDataGet(span, expected.id);
+      expect(stored).not.toBeNull();
+      expect(stored.folderId).toBe(folder.id);
+    }
+
+    // The subfolder is created from the single listing (no per-child folder
+    // lookup) and its file is picked up by the queued sub-sync.
+    const subFolder = new Folder(
+      accountDefinition.id,
+      path.join(folder.folderpath, "sub-batch"),
+    );
+    const nested = new File(accountDefinition.id, subFolder.id, "nested.jpg");
+    await waitUntil("subfolder and nested file synced", () => {
+      const folderRow = SqlDbUtilsQuerySQL(
+        span,
+        "SELECT 1 FROM folders WHERE id = ?",
+        [subFolder.id],
+      );
+      const fileRow = SqlDbUtilsQuerySQL(
+        span,
+        "SELECT 1 FROM files WHERE id = ?",
+        [nested.id],
+      );
+      return folderRow.length > 0 && fileRow.length > 0;
+    });
+    expect(await folderData.FolderDataGet(span, subFolder.id)).not.toBeNull();
+    expect(await fileData.FileDataGet(span, nested.id)).not.toBeNull();
+  }, 30000);
 });

@@ -34,9 +34,9 @@ jest.mock("../files/FileData", () => {
   const actual = jest.requireActual("../files/FileData");
   return {
     ...actual,
-    FileDataListForAccountPaginated: () => {
+    FileDataListForAccountPage: () => {
       mockBatchWaitState.listCalls += 1;
-      return Promise.resolve({ files: [], total: 0 });
+      return Promise.resolve({ files: [], nextCursor: null });
     },
   };
 });

@@ -6,8 +6,16 @@ import { AccountCapabilities } from "./AccountCapabilities";
 
 export interface Account {
   validate(context: Span): Promise<boolean>;
-  listFilesInFolder(context: Span, folder: Folder): Promise<File[]>;
-  listFoldersInFolder(context: Span, folder: Folder): Promise<Folder[]>;
+  listFilesInFolder(
+    context: Span,
+    folder: Folder,
+    signal?: AbortSignal,
+  ): Promise<File[]>;
+  listFoldersInFolder(
+    context: Span,
+    folder: Folder,
+    signal?: AbortSignal,
+  ): Promise<Folder[]>;
   downloadFile(
     context: Span,
     file: File,
@@ -34,8 +42,12 @@ export interface Account {
     folderpathDestination: string,
   ): Promise<void>;
   deleteFile(context: Span, file: File): Promise<void>;
-  getFolder(context: Span, folder: Folder): Promise<Folder>;
-  getFolderByPath(context: Span, folderpath: string): Promise<Folder>;
+  getFolder(context: Span, folder: Folder, signal?: AbortSignal): Promise<Folder>;
+  getFolderByPath(
+    context: Span,
+    folderpath: string,
+    signal?: AbortSignal,
+  ): Promise<Folder>;
   getCapabilities(): AccountCapabilities;
   deleteFolder(context: Span, folder: Folder): Promise<void>;
   renameFolder(context: Span, folder: Folder, newName: string): Promise<void>;

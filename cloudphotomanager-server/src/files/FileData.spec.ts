@@ -137,7 +137,7 @@ describe("FileData", () => {
     accountId: string,
     folderId: string,
     fileId: string,
-    dateMediaIso: string,
+    dateMediaIso: string | null,
   ): void {
     SqlDbUtilsExecSQL(
       span,
@@ -150,8 +150,8 @@ describe("FileData", () => {
         `${fileId}.jpg`,
         folderId,
         `hash-${fileId}`,
-        dateMediaIso,
-        dateMediaIso,
+        dateMediaIso ?? new Date().toISOString(),
+        dateMediaIso ?? new Date().toISOString(),
         dateMediaIso,
         "{}",
         "{}",
@@ -413,6 +413,27 @@ describe("FileData", () => {
     expect(root.total).toBe(6);
   });
 
+  // Keyset pagination: the caller passes back the cursor of the previous
+  // page instead of an offset, so ties are never repeated or skipped.
+  async function collectAllKeysetPages(
+    fetchPage: (
+      cursor: any,
+    ) => Promise<{ files: File[]; nextCursor: any }>,
+    pageSize: number,
+  ): Promise<string[]> {
+    const ids: string[] = [];
+    let cursor: any = null;
+    for (let guard = 0; guard < 1000; guard++) {
+      const page = await fetchPage(cursor);
+      ids.push(...page.files.map((file) => file.id));
+      if (!page.nextCursor || page.files.length < pageSize) {
+        break;
+      }
+      cursor = page.nextCursor;
+    }
+    return ids;
+  }
+
   it("pages an account by dateMedia with a deterministic tiebreaker", async () => {
     const accountId = "account-paging-account";
     const folderId = "folder-paging-account";
@@ -429,18 +450,44 @@ describe("FileData", () => {
       insertFileRow(accountId, folderId, fileId, older);
     }
 
-    const { ids, totals } = await collectAllPages(
-      (page) =>
-        fileData.FileDataListForAccountPaginated(span, accountId, page, 4),
+    const ids = await collectAllKeysetPages(
+      (cursor) =>
+        fileData.FileDataListForAccountPage(span, accountId, cursor, 4),
       4,
-      8,
     );
 
-    expect(totals).toEqual([8, 8]);
     expect(new Set(ids).size).toBe(8);
     // All newer files come first, ordered by id DESC among the ties.
     expect(ids.slice(0, 6)).toEqual([...sameNewer].sort().reverse());
     expect(ids.slice(6).sort()).toEqual([...olderIds].sort());
+  });
+
+  it("pages over NULL dateMedia keys without repeats or skips", async () => {
+    const accountId = "account-paging-nulls";
+    const folderId = "folder-paging-nulls";
+    const dated = new Date("2024-02-01T00:00:00.000Z").toISOString();
+    insertFileRow(accountId, folderId, "null-dated", dated);
+    for (let index = 0; index < 5; index++) {
+      insertFileRow(accountId, folderId, `null-${index}`, null);
+    }
+
+    const ids = await collectAllKeysetPages(
+      (cursor) =>
+        fileData.FileDataListForAccountPage(span, accountId, cursor, 2),
+      2,
+    );
+
+    expect(new Set(ids).size).toBe(6);
+    // Dated rows sort first (desc); NULLs sort last and are still traversed
+    // across several pages by the id tiebreaker.
+    expect(ids[0]).toBe("null-dated");
+    expect(ids.slice(1).sort()).toEqual([
+      "null-0",
+      "null-1",
+      "null-2",
+      "null-3",
+      "null-4",
+    ]);
   });
 
   // Favorites and trash (soft delete)
@@ -576,13 +623,12 @@ describe("FileData", () => {
     expect(folderRecFav.files.map((f) => f.id)).toEqual(["cl-fav"]);
 
     // The nightly cache check listing skips trashed files account-wide.
-    const accountPage = await fileData.FileDataListForAccountPaginated(
+    const accountPage = await fileData.FileDataListForAccountPage(
       span,
       accountId,
-      0,
+      null,
       50,
     );
-    expect(accountPage.total).toBe(2);
     expect(accountPage.files.map((f) => f.id).sort()).toEqual([
       "cl-fav",
       "cl-plain",
@@ -650,7 +696,17 @@ describe("FileData", () => {
     ).toBe(0);
     const cutoff = new Date("2021-01-01T00:00:00.000Z").toISOString();
     const expired = await fileData.FileDataListExpiredTrash(span, cutoff);
-    expect(expired.sort()).toEqual(["tr-0", "tr-1", "tr-2", "tr-3", "tr-4"]);
+    expect(expired.map((row) => row.id).sort()).toEqual([
+      "tr-0",
+      "tr-1",
+      "tr-2",
+      "tr-3",
+      "tr-4",
+    ]);
+    // The purge only needs id/accountId/filename; spot-check one row.
+    const expiredRow = expired.find((row) => row.id === "tr-0");
+    expect(expiredRow.accountId).toBe(accountId);
+    expect(expiredRow.filename).toBe("tr-0.jpg");
 
     // Restore removes a file from the trash listing.
     await fileData.FileDataRestore(span, "tr-0", accountId);

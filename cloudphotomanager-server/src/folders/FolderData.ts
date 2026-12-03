@@ -94,6 +94,104 @@ export async function FolderDataAdd(
   }
 }
 
+const FOLDER_BATCH_CHUNK_SIZE = 200;
+
+function chunkFolders(folders: Folder[]): Folder[][] {
+  const chunks: Folder[][] = [];
+  for (let index = 0; index < folders.length; index += FOLDER_BATCH_CHUNK_SIZE) {
+    chunks.push(folders.slice(index, index + FOLDER_BATCH_CHUNK_SIZE));
+  }
+  return chunks;
+}
+
+// Batched FolderDataAdd: existing (accountId, folderpath) rows are updated in
+// place (keeping their legacy id), the others inserted, all inside a single
+// transaction. Returns the stored folder for each input, in input order.
+export async function FolderDataAddBatch(
+  context: Span,
+  folders: Folder[],
+): Promise<Folder[]> {
+  if (folders.length === 0) {
+    return [];
+  }
+  const span = OTelTracer().startSpan("FolderData_addBatch", context);
+  try {
+    const stored: Folder[] = [];
+    const byAccount = new Map<string, Folder[]>();
+    for (const folder of folders) {
+      const accountFolders = byAccount.get(folder.accountId) ?? [];
+      accountFolders.push(folder);
+      byAccount.set(folder.accountId, accountFolders);
+    }
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const [accountId, accountFolders] of byAccount) {
+        for (const chunk of chunkFolders(accountFolders)) {
+          const existingRaw = SqlDbUtilsQuerySQL(
+            span,
+            `SELECT * FROM folders WHERE accountId = ? AND folderpath IN (${chunk.map(() => "?").join(", ")})`,
+            [accountId, ...chunk.map((folder) => folder.folderpath)],
+          );
+          const existingByPath = new Map<string, any>();
+          for (const raw of existingRaw) {
+            existingByPath.set(raw.folderpath, raw);
+          }
+          for (const folder of chunk) {
+            const dateUpdated = folder.dateUpdated.toISOString();
+            const dateSync = folder.dateSync.toISOString();
+            const info = JSON.stringify(folder.info);
+            const existing = existingByPath.get(folder.folderpath);
+            if (existing) {
+              SqlDbUtilsExecSQL(
+                span,
+                "UPDATE folders SET idCloud = ?, dateUpdated = ?, dateSync = ?, info = ? " +
+                  " WHERE accountId = ? AND folderpath = ? ",
+                [
+                  folder.idCloud,
+                  dateUpdated,
+                  dateSync,
+                  info,
+                  folder.accountId,
+                  folder.folderpath,
+                ],
+              );
+              stored.push(
+                fromRaw({
+                  ...existing,
+                  idCloud: folder.idCloud,
+                  dateUpdated,
+                  dateSync,
+                  info,
+                }),
+              );
+            } else {
+              SqlDbUtilsExecSQL(
+                span,
+                "INSERT INTO folders (id, idCloud, accountId, folderpath, dateUpdated, dateSync, info) " +
+                  "VALUES (?, ?, ?, ?, ?, ?, ?) ",
+                [
+                  folder.id,
+                  folder.idCloud,
+                  folder.accountId,
+                  folder.folderpath,
+                  dateUpdated,
+                  dateSync,
+                  info,
+                ],
+              );
+              stored.push(folder);
+            }
+          }
+        }
+      }
+    });
+    apply();
+    return stored;
+  } finally {
+    FolderDataCacheFoldersDebounced();
+    span.end();
+  }
+}
+
 export async function FolderDataGet(
   context: Span,
   id: string,
@@ -406,42 +504,36 @@ export async function FolderDataDeletePathRecursive(
 ) {
   const span = OTelTracer().startSpan("FolderDataDeletePathRecursive", context);
   try {
-    // Match the exact path or its "<path>/" subtree only. LIKE wildcards in
-    // the path are escaped so "/2023" does not match "/2023-backup" and
-    // literal "%"/"_" characters in folder names stay literal.
-    const subtreePattern = SqlFolderSubtreePattern(folderpath);
-    const subtreeFileIds =
-      "SELECT id FROM files WHERE accountId = ? AND folderId IN ( SELECT id FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\') )";
+    const apply = SqlDbUtilsGetDatabase().transaction(() =>
+      FolderDataDeletePathRecursiveStatements(span, accountId, folderpath),
+    );
+    apply();
+  } finally {
+    FolderDataCacheFoldersDebounced();
+    FolderDataCacheCountsMarkDirty(accountId);
+    span.end();
+  }
+}
+
+// Deletes several folder subtrees inside one transaction (the inventory
+// reconciler may see a burst of deleted folders).
+export async function FolderDataDeletePathRecursiveBatch(
+  context: Span,
+  accountId: string,
+  folderpaths: string[],
+) {
+  if (folderpaths.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan(
+    "FolderDataDeletePathRecursiveBatch",
+    context,
+  );
+  try {
     const apply = SqlDbUtilsGetDatabase().transaction(() => {
-      // Album memberships and covers of deleted files go away with them; the
-      // albums themselves survive because they may span other folders.
-      SqlDbUtilsExecSQL(
-        span,
-        `DELETE FROM album_items WHERE fileId IN (${subtreeFileIds})`,
-        [accountId, accountId, folderpath, subtreePattern],
-      );
-      SqlDbUtilsExecSQL(
-        span,
-        `UPDATE albums SET coverFileId = NULL WHERE coverFileId IN (${subtreeFileIds})`,
-        [accountId, accountId, folderpath, subtreePattern],
-      );
-      SqlDbUtilsExecSQL(
-        span,
-        `DELETE FROM shares WHERE scope = 'file' AND fileId IN (${subtreeFileIds})`,
-        [accountId, accountId, folderpath, subtreePattern],
-      );
-      SqlDbUtilsExecSQL(
-        span,
-        "DELETE FROM files " +
-          " WHERE accountId = ? " +
-          " AND folderId IN ( SELECT id FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\') ) ",
-        [accountId, accountId, folderpath, subtreePattern],
-      );
-      SqlDbUtilsExecSQL(
-        span,
-        "DELETE FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\') ",
-        [accountId, folderpath, subtreePattern],
-      );
+      for (const folderpath of folderpaths) {
+        FolderDataDeletePathRecursiveStatements(span, accountId, folderpath);
+      }
     });
     apply();
   } finally {
@@ -449,6 +541,48 @@ export async function FolderDataDeletePathRecursive(
     FolderDataCacheCountsMarkDirty(accountId);
     span.end();
   }
+}
+
+function FolderDataDeletePathRecursiveStatements(
+  span: Span,
+  accountId: string,
+  folderpath: string,
+) {
+  // Match the exact path or its "<path>/" subtree only. LIKE wildcards in
+  // the path are escaped so "/2023" does not match "/2023-backup" and
+  // literal "%"/"_" characters in folder names stay literal.
+  const subtreePattern = SqlFolderSubtreePattern(folderpath);
+  const subtreeFileIds =
+    "SELECT id FROM files WHERE accountId = ? AND folderId IN ( SELECT id FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\') )";
+  // Album memberships and covers of deleted files go away with them; the
+  // albums themselves survive because they may span other folders.
+  SqlDbUtilsExecSQL(
+    span,
+    `DELETE FROM album_items WHERE fileId IN (${subtreeFileIds})`,
+    [accountId, accountId, folderpath, subtreePattern],
+  );
+  SqlDbUtilsExecSQL(
+    span,
+    `UPDATE albums SET coverFileId = NULL WHERE coverFileId IN (${subtreeFileIds})`,
+    [accountId, accountId, folderpath, subtreePattern],
+  );
+  SqlDbUtilsExecSQL(
+    span,
+    `DELETE FROM shares WHERE scope = 'file' AND fileId IN (${subtreeFileIds})`,
+    [accountId, accountId, folderpath, subtreePattern],
+  );
+  SqlDbUtilsExecSQL(
+    span,
+    "DELETE FROM files " +
+      " WHERE accountId = ? " +
+      " AND folderId IN ( SELECT id FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\') ) ",
+    [accountId, accountId, folderpath, subtreePattern],
+  );
+  SqlDbUtilsExecSQL(
+    span,
+    "DELETE FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\') ",
+    [accountId, folderpath, subtreePattern],
+  );
 }
 
 // Re-keys the folder subtree and its files in place so a rename keeps the
