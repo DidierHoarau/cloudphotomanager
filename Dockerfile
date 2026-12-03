@@ -25,7 +25,8 @@ COPY cloudphotomanager-server cloudphotomanager-server
 
 RUN cd cloudphotomanager-server && \
     npm ci && \
-    npm run build
+    npm run build && \
+    npm prune --omit=dev
 
 COPY cloudphotomanager-web cloudphotomanager-web
 
