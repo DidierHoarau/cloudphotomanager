@@ -781,7 +781,7 @@ export async function FileDataStatsForFolderSubtree(
   context: Span,
   accountId: string,
   folderpath: string,
-  permittedFolderIds: string[] | null = null,
+  permittedFolderIds: string[] | null,
 ): Promise<{ count: number; size: number }> {
   const span = OTelTracer().startSpan("FileData_statsForFolderSubtree", context);
   try {
@@ -813,7 +813,7 @@ export async function FileDataStatsForFolder(
   context: Span,
   accountId: string,
   folderId: string,
-  permittedFolderIds: string[] | null = null,
+  permittedFolderIds: string[] | null,
 ): Promise<{ count: number; size: number }> {
   const span = OTelTracer().startSpan("FileData_statsForFolder", context);
   try {
@@ -959,7 +959,8 @@ export async function FileDataListByFolderRecursivePaginated(
   sortOrder: "asc" | "desc",
   page: number,
   pageSize: number,
-  favoriteOnly = false,
+  favoriteOnly: boolean,
+  permittedFolderIds: string[] | null,
 ): Promise<{ files: File[]; total: number }> {
   const span = OTelTracer().startSpan(
     "FileDataListByFolderRecursivePaginated",
@@ -974,13 +975,30 @@ export async function FileDataListByFolderRecursivePaginated(
   const favoriteCondition = favoriteOnly
     ? " AND COALESCE(favorite, 0) = 1 "
     : "";
+  // A non-recursive grant must not enumerate the subtree: the caller passes
+  // the folder ids the user may see (or null when the whole subtree is
+  // permitted).
+  const permittedFilter =
+    permittedFolderIds === null
+      ? ""
+      : " AND folderId IN (SELECT value FROM json_each(?)) ";
   // One pass for page + total: COUNT(*) OVER () avoids materializing the
   // folder subtree a second time just for the count. FileDataFromRaw() ignores the
   // extra column.
+  const pageParams: any[] = [
+    accountId,
+    accountId,
+    folderpath,
+    folderpathSubPattern,
+  ];
+  if (permittedFolderIds !== null) {
+    pageParams.push(JSON.stringify(permittedFolderIds));
+  }
+  pageParams.push(pageSize, offset);
   const rawData = await SqlDbUtilsQuerySQL(
     span,
-    `SELECT *, COUNT(*) OVER () AS total FROM files WHERE accountId = ? AND COALESCE(trashed, 0) = 0${favoriteCondition} AND folderId IN (SELECT id FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\')) ORDER BY dateMedia ${order}, id ${order} LIMIT ? OFFSET ?`,
-    [accountId, accountId, folderpath, folderpathSubPattern, pageSize, offset],
+    `SELECT *, COUNT(*) OVER () AS total FROM files WHERE accountId = ? AND COALESCE(trashed, 0) = 0${favoriteCondition} AND folderId IN (SELECT id FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\'))${permittedFilter} ORDER BY dateMedia ${order}, id ${order} LIMIT ? OFFSET ?`,
+    pageParams,
   );
   let total = 0;
   const files: File[] = [];
@@ -992,10 +1010,19 @@ export async function FileDataListByFolderRecursivePaginated(
   } else if (offset > 0) {
     // An empty page past the end yields no row, so the window total is
     // unknown: fall back to the explicit count only in that rare path.
+    const countParams: any[] = [
+      accountId,
+      accountId,
+      folderpath,
+      folderpathSubPattern,
+    ];
+    if (permittedFolderIds !== null) {
+      countParams.push(JSON.stringify(permittedFolderIds));
+    }
     const countRaw = await SqlDbUtilsQuerySQL(
       span,
-      `SELECT COUNT(*) as count FROM files WHERE accountId = ? AND COALESCE(trashed, 0) = 0${favoriteCondition} AND folderId IN (SELECT id FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\'))`,
-      [accountId, accountId, folderpath, folderpathSubPattern],
+      `SELECT COUNT(*) as count FROM files WHERE accountId = ? AND COALESCE(trashed, 0) = 0${favoriteCondition} AND folderId IN (SELECT id FROM folders WHERE accountId = ? AND (folderpath = ? OR folderpath LIKE ? ESCAPE '\\'))${permittedFilter}`,
+      countParams,
     );
     total = countRaw.length > 0 ? countRaw[0].count : 0;
   }

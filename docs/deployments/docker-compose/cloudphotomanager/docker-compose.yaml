@@ -8,3 +8,9 @@ services:
       - 8080:8080
     volumes:
       - ./data:/data
+    # Plain HTTP example: COOKIE_SECURE=auto keeps the legacy token cookie.
+    # Behind a TLS proxy, forward X-Forwarded-Proto: https or set
+    # COOKIE_SECURE=true so the hardened __Host-token cookie is issued.
+    # environment:
+    #   - COOKIE_SECURE=auto
+    #   - SETUP_TOKEN=

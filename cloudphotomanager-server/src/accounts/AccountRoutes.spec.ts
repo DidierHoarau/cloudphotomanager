@@ -3,6 +3,7 @@ import * as path from "path";
 import {
   routeSpecAddUser,
   routeSpecAuthHeaders,
+  routeSpecCreateFolder,
   routeSpecSetup,
   routeSpecTokenFor,
   RouteSpecContext,
@@ -189,6 +190,19 @@ describe("AccountRoutes", () => {
     expect(created.statusCode).toBe(201);
     const accountId = created.json().id;
 
+    // A non-admin with a grant on the account may read its minimal metadata.
+    const grantedFolder = await routeSpecCreateFolder(
+      ctx,
+      accountId,
+      "/granted",
+    );
+    const granted = await routeSpecAddUser(ctx, {
+      name: "account-granted",
+      password: "pw-account-granted",
+      grants: [{ folderId: grantedFolder.id, scope: "ro" }],
+    });
+    const grantedToken = await routeSpecTokenFor(ctx, granted);
+
     const adminList = await ctx.fastify.inject({
       method: "GET",
       url: "/api/accounts",
@@ -218,7 +232,7 @@ describe("AccountRoutes", () => {
     const regularList = await ctx.fastify.inject({
       method: "GET",
       url: "/api/accounts",
-      headers: routeSpecAuthHeaders(regularToken),
+      headers: routeSpecAuthHeaders(grantedToken),
     });
     expect(regularList.statusCode).toBe(200);
     const regularRow = regularList
@@ -241,7 +255,7 @@ describe("AccountRoutes", () => {
     const regularDetail = await ctx.fastify.inject({
       method: "GET",
       url: `/api/accounts/${accountId}`,
-      headers: routeSpecAuthHeaders(regularToken),
+      headers: routeSpecAuthHeaders(grantedToken),
     });
     expect(regularDetail.statusCode).toBe(200);
     expect(Object.keys(regularDetail.json()).sort()).toEqual([
@@ -252,5 +266,38 @@ describe("AccountRoutes", () => {
     ]);
     expect(JSON.stringify(regularDetail.json())).not.toContain(ctx.rootPath);
     expect(JSON.stringify(regularDetail.json())).not.toContain(secret);
+  });
+
+  it("hides an account from a non-admin with no grant on it", async () => {
+    const created = await ctx.fastify.inject({
+      method: "POST",
+      url: "/api/accounts",
+      headers: routeSpecAuthHeaders(adminToken),
+      payload: {
+        name: "hidden-account",
+        rootpath: ctx.rootPath,
+        info: { type: "localDrive" },
+        infoPrivate: {},
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const accountId = created.json().id;
+
+    // The regular user has no grant on this account: the detail is a 404,
+    // not a partial disclosure.
+    const detail = await ctx.fastify.inject({
+      method: "GET",
+      url: `/api/accounts/${accountId}`,
+      headers: routeSpecAuthHeaders(regularToken),
+    });
+    expect(detail.statusCode).toBe(404);
+
+    // Admins still read it.
+    const adminDetail = await ctx.fastify.inject({
+      method: "GET",
+      url: `/api/accounts/${accountId}`,
+      headers: routeSpecAuthHeaders(adminToken),
+    });
+    expect(adminDetail.statusCode).toBe(200);
   });
 });

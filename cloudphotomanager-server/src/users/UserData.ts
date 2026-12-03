@@ -3,6 +3,7 @@ import { User } from "../model/User";
 import { OTelTracer } from "../OTelContext";
 import {
   SqlDbUtilsExecSQL,
+  SqlDbUtilsGetDatabase,
   SqlDbUtilsQuerySQL,
 } from "@devopsplaybook.io/common-utils";
 
@@ -65,6 +66,19 @@ export function UserDataAddStatement(span: Span, user: User): void {
     "INSERT INTO users (id, name, passwordEncrypted) VALUES (?, ?, ?)",
     [user.id, user.name, user.passwordEncrypted],
   );
+}
+
+// Conditional bootstrap insert: only writes the row when the users table is
+// still empty. Returns true when this call created the user. Inside an
+// IMMEDIATE transaction this makes concurrent first-user claims race-safe
+// (exactly one wins).
+export function UserDataAddFirstStatement(span: Span, user: User): boolean {
+  const result = SqlDbUtilsGetDatabase()
+    .prepare(
+      "INSERT INTO users (id, name, passwordEncrypted) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)",
+    )
+    .run(user.id, user.name, user.passwordEncrypted);
+  return result.changes === 1;
 }
 
 export async function UserDataUpdate(context: Span, user: User): Promise<void> {

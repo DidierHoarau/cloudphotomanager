@@ -41,6 +41,7 @@ describe("FolderRoutes permissions", () => {
   let folderAws: any;
   let folderDeletable: any;
   let fileP: any;
+  let filePChild: any;
   let tokenAdmin: string;
   let tokenUserP: string;
   let tokenUserRec: string;
@@ -58,6 +59,12 @@ describe("FolderRoutes permissions", () => {
     folderAws = await routeSpecCreateFolder(ctx, accountAws.id, "/aws-folder");
     folderDeletable = await routeSpecCreateFolder(ctx, accountA.id, "/to-delete");
     fileP = await routeSpecCreateFile(ctx, accountA.id, folderP, "in-p.jpg");
+    filePChild = await routeSpecCreateFile(
+      ctx,
+      accountA.id,
+      folderPChild,
+      "in-p-child.jpg",
+    );
     await routeSpecCreateFile(ctx, accountA.id, folderQ, "in-q.jpg");
     await routeSpecCreateFile(ctx, accountA.id, folderDeletable, "gone.jpg");
 
@@ -230,6 +237,41 @@ describe("FolderRoutes permissions", () => {
     expect(missing.json().files).toEqual([]);
   });
 
+  it("does not leak the subtree to a non-recursive grant (M1)", async () => {
+    const recursiveUrl = `/api/accounts/${accountA.id}/folders/${folderP.id}/files-recursive?includeSubFolders=true`;
+
+    // `ro` on /p: only the direct /p file, never the descendant.
+    const ro = await ctx.fastify.inject({
+      method: "GET",
+      url: recursiveUrl,
+      headers: routeSpecAuthHeaders(tokenUserP),
+    });
+    expect(ro.statusCode).toBe(200);
+    expect(ro.json().total).toBe(1);
+    expect(ro.json().files.map((f: any) => f.id)).toEqual([fileP.id]);
+
+    // `ro_recursive` on /p: the whole subtree.
+    const recursive = await ctx.fastify.inject({
+      method: "GET",
+      url: recursiveUrl,
+      headers: routeSpecAuthHeaders(tokenUserRec),
+    });
+    expect(recursive.statusCode).toBe(200);
+    expect(recursive.json().total).toBe(2);
+    expect(recursive.json().files.map((f: any) => f.id).sort()).toEqual(
+      [fileP.id, filePChild.id].sort(),
+    );
+
+    // Admin sees the whole subtree.
+    const admin = await ctx.fastify.inject({
+      method: "GET",
+      url: recursiveUrl,
+      headers: routeSpecAuthHeaders(tokenAdmin),
+    });
+    expect(admin.statusCode).toBe(200);
+    expect(admin.json().total).toBe(2);
+  });
+
   it("supports favoriteOnly and hides trashed files from listings", async () => {
     const fileP2 = await routeSpecCreateFile(
       ctx,
@@ -247,7 +289,7 @@ describe("FolderRoutes permissions", () => {
       headers: routeSpecAuthHeaders(tokenAdmin),
     });
     expect(all.json().files.map((f: any) => f.id).sort()).toEqual(
-      [fileP.id, fileP2.id].sort(),
+      [fileP.id, fileP2.id, filePChild.id].sort(),
     );
 
     const favorites = await ctx.fastify.inject({
@@ -265,7 +307,9 @@ describe("FolderRoutes permissions", () => {
       url: recursiveUrl,
       headers: routeSpecAuthHeaders(tokenAdmin),
     });
-    expect(afterTrash.json().files.map((f: any) => f.id)).toEqual([fileP.id]);
+    expect(afterTrash.json().files.map((f: any) => f.id).sort()).toEqual(
+      [fileP.id, filePChild.id].sort(),
+    );
 
     const singleFolder = await ctx.fastify.inject({
       method: "GET",

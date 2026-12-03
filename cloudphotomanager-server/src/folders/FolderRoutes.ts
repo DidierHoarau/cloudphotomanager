@@ -147,6 +147,15 @@ export class FolderRoutes {
       const pageSize = pagination.pageSize;
       let result: { files: File[]; total: number };
       if (includeSubFolders) {
+        // A non-recursive (`ro`) grant on the folder must not expose the
+        // descendants: filter the subtree listing by the folders the user is
+        // actually permitted to see (null = no filtering for admins and root
+        // recursive grants).
+        const permittedFolderIds = await UserPermissionContextFolderIdsGet(
+          span,
+          permissionContext,
+          req.params.accountId,
+        );
         result = await FileDataListByFolderRecursivePaginated(
           span,
           req.params.accountId,
@@ -155,6 +164,7 @@ export class FolderRoutes {
           page,
           pageSize,
           favoriteOnly,
+          permittedFolderIds,
         );
       } else {
         result = await FileDataListByFolderPaginated(

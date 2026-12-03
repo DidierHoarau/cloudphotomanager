@@ -35,6 +35,12 @@ CloudPhotoManager is a self-hosted free and open source photo managegement tool.
 - Sessions survive an application restart as long as the `/data` volume (which holds the database containing the JWT signing key) is persistent.
 - Logout, password changes, permission changes and user deletion revoke the user's sessions server-side (the JWT carries a token version checked against the database on every request): every previously issued token, including copies, stops working at the next request.
 - Users and permissions are reloaded on every request, so a deleted user or a demoted admin loses access immediately.
+- Over HTTPS the cookie is issued with the `__Host-` prefix (`__Host-token`) and the `Secure` attribute; the server also reads and clears the legacy `token` cookie during the transition. `COOKIE_SECURE` controls this:
+  - `auto` (default): `Secure` + `__Host-` are used when the request reached the server over HTTPS (direct TLS or a trusted proxy setting `X-Forwarded-Proto: https`); plain-HTTP deployments keep the legacy cookie so development keeps working.
+  - `true`: always set `Secure` + `__Host-`. Use this behind a TLS-terminating proxy that does not forward `X-Forwarded-Proto`.
+  - `false`: never set `Secure`. Only for plain-HTTP deployments; never use it on the public internet.
+- The first-run admin bootstrap is race-safe: a conditional insert guarantees at most one initial admin even under concurrent requests. Set `SETUP_TOKEN` to additionally require an `x-setup-token` header on the one-time admin creation call (compared in constant time); leave it empty to keep the default behaviour.
+- Login attempts are throttled per user with exponential backoff (bounded to 15 minutes); unknown usernames take a dummy password check so response timing does not reveal whether an account exists.
 - This is the deviation listed in the [session policy](https://github.com/devopsplaybook-io/common-utils/blob/main/docs/auth-session-policy.md): a 30-day sliding cookie session with **no absolute cap** (`users/Auth.ts` signs `exp = now + JWT_VALIDITY_DURATION` and re-issues the cookie server-side; the inherited `JWT_SESSION_MAX_DURATION` field is never enforced). `Config.spec.ts` pins the literal effective values.
 
 # Media access
@@ -114,6 +120,10 @@ spec:
             # Session (optional; default shown)
             - name: JWT_VALIDITY_DURATION
               value: "2592000" # Session validity in seconds (30 days); renewed automatically while in use
+            - name: COOKIE_SECURE
+              value: "auto" # auto|true|false: Secure + __Host- cookie over HTTPS
+            - name: SETUP_TOKEN
+              value: "" # Optional shared secret required (x-setup-token) for the first admin creation
             - name: MEDIA_URL_TTL_SECONDS
               value: "3600" # Lifetime of signed media URLs
             - name: MEDIA_CACHE_SECONDS

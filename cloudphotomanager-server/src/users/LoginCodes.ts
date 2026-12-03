@@ -12,8 +12,10 @@ import { OTelRequestSpan } from "@devopsplaybook.io/otel-utils-fastify";
 import { Config } from "../Config";
 import { OTelLogger } from "../OTelContext";
 import {
+  AuthCookieSecure,
   AuthGenerateJWT,
   AuthGetUserSession,
+  AuthSessionCookieName,
   AuthSessionCookieOptions,
 } from "./Auth";
 import { UserDataGet } from "./UserData";
@@ -139,10 +141,11 @@ export async function LoginCodesMount(
         if (body?.status !== "approved" || typeof body.token !== "string") {
           return payload;
         }
+        const secure = AuthCookieSecure(request);
         (reply as any).setCookie(
-          "token",
+          AuthSessionCookieName(secure),
           body.token,
-          AuthSessionCookieOptions(),
+          AuthSessionCookieOptions(secure),
         );
         body.token = LOGIN_CODE_COOKIE_SENTINEL;
         return JSON.stringify(body);

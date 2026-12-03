@@ -112,11 +112,12 @@ Promise.resolve().then(async () => {
   } as FastifyCookieOptions);
 
   StandardTracerFastifyRegisterHooks(fastify, OTelTracer(), OTelLogger(), {
-    // Media URLs carry signatures; keep them out of the spans.
-    ignoreList: ["GET-/api/status", "GET-/api/media"],
+    // Media URLs carry signatures and public share URLs carry a token; keep
+    // both out of the spans.
+    ignoreList: ["GET-/api/status", "GET-/api/media", "GET-/api/share"],
   });
 
-  fastify.register(new UserRoutes().getRoutes, {
+  fastify.register(new UserRoutes(config).getRoutes, {
     prefix: "/api/users",
   });
 

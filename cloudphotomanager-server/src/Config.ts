@@ -68,6 +68,16 @@ export class Config extends ConfigBase {
   public CRON_PLACE_BACKFILL = process.env.CRON_PLACE_BACKFILL || "15 2 * * *";
   public PLACE_BACKFILL_BATCH_SIZE =
     parseInt(process.env.PLACE_BACKFILL_BATCH_SIZE, 10) || 500;
+  // Session cookie Secure flag: "auto" (default) marks the cookie Secure when
+  // the request reached Fastify over HTTPS, "true"/"false" force it. Marking a
+  // cookie Secure requires TLS in front of the app (or a trusted proxy
+  // forwarding X-Forwarded-Proto).
+  public COOKIE_SECURE = String(
+    process.env.COOKIE_SECURE || "auto",
+  ).toLowerCase();
+  // Optional shared secret required to claim an uninitialized instance through
+  // POST /api/users. Empty = the first anonymous user becomes admin (legacy).
+  public SETUP_TOKEN = process.env.SETUP_TOKEN || "";
 
   constructor() {
     super("cloudphotomanager-server");
@@ -105,6 +115,8 @@ export class Config extends ConfigBase {
     this.addConfigField({ field: "PLACE_BACKFILL_ENABLED" });
     this.addConfigField({ field: "CRON_PLACE_BACKFILL" });
     this.addConfigField({ field: "PLACE_BACKFILL_BATCH_SIZE" });
+    this.addConfigField({ field: "COOKIE_SECURE" });
+    this.addConfigField({ field: "SETUP_TOKEN" });
   }
 
   public async reload(): Promise<void> {

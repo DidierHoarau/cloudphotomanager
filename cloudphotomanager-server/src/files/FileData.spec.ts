@@ -265,6 +265,8 @@ describe("FileData", () => {
           "asc",
           page,
           5,
+          false,
+          null,
         ),
       5,
       12,
@@ -299,6 +301,8 @@ describe("FileData", () => {
       "asc",
       0,
       5,
+      false,
+      null,
     );
     expect(first.files).toHaveLength(5);
     expect(first.total).toBe(7);
@@ -310,6 +314,8 @@ describe("FileData", () => {
       "asc",
       1,
       5,
+      false,
+      null,
     );
     expect(lastPartial.files).toHaveLength(2);
     expect(lastPartial.total).toBe(7);
@@ -321,6 +327,8 @@ describe("FileData", () => {
       "asc",
       5,
       5,
+      false,
+      null,
     );
     expect(pastEnd.files).toEqual([]);
     expect(pastEnd.total).toBe(7);
@@ -366,6 +374,8 @@ describe("FileData", () => {
       "asc",
       0,
       10,
+      false,
+      null,
     );
     expect(result.total).toBe(3);
     expect(result.files.map((file) => file.id).sort()).toEqual([
@@ -382,6 +392,8 @@ describe("FileData", () => {
       "asc",
       0,
       10,
+      false,
+      null,
     );
     expect(sibling.total).toBe(1);
     expect(sibling.files.map((file) => file.id)).toEqual(["wc-sibling-1"]);
@@ -394,6 +406,8 @@ describe("FileData", () => {
       "asc",
       0,
       10,
+      false,
+      null,
     );
     expect(percent.total).toBe(2);
     expect(percent.files.map((file) => file.id).sort()).toEqual([
@@ -409,8 +423,76 @@ describe("FileData", () => {
       "asc",
       0,
       20,
+      false,
+      null,
     );
     expect(root.total).toBe(6);
+  });
+
+  it("filters a recursive listing by permitted folder ids", async () => {
+    const accountId = "account-recursive-grant";
+    const date = new Date("2023-09-01T12:00:00.000Z").toISOString();
+    const insertFolder = (id: string, folderpath: string) => {
+      SqlDbUtilsExecSQL(
+        span,
+        "INSERT INTO folders (id, idCloud, accountId, folderpath, dateSync, dateUpdated, info) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [id, `cloud/${id}`, accountId, folderpath, date, date, "{}"],
+      );
+    };
+    insertFolder("grant-parent", "/grant");
+    insertFolder("grant-child", "/grant/child");
+    insertFolder("grant-sibling", "/other");
+    insertFileRow(accountId, "grant-parent", "grant-file-parent", date);
+    insertFileRow(accountId, "grant-child", "grant-file-child", date);
+    insertFileRow(accountId, "grant-sibling", "grant-file-sibling", date);
+
+    // A non-recursive grant yields only the granted folder (not descendants).
+    const nonRecursive =
+      await fileData.FileDataListByFolderRecursivePaginated(
+        span,
+        accountId,
+        "/grant",
+        "asc",
+        0,
+        10,
+        false,
+        ["grant-parent"],
+      );
+    expect(nonRecursive.total).toBe(1);
+    expect(nonRecursive.files.map((file) => file.id)).toEqual([
+      "grant-file-parent",
+    ]);
+
+    // A recursive grant yields the whole permitted subtree.
+    const recursive = await fileData.FileDataListByFolderRecursivePaginated(
+      span,
+      accountId,
+      "/grant",
+      "asc",
+      0,
+      10,
+      false,
+      ["grant-parent", "grant-child"],
+    );
+    expect(recursive.total).toBe(2);
+    expect(recursive.files.map((file) => file.id).sort()).toEqual([
+      "grant-file-child",
+      "grant-file-parent",
+    ]);
+
+    // No permitted folder yields nothing, even past the end with a total.
+    const none = await fileData.FileDataListByFolderRecursivePaginated(
+      span,
+      accountId,
+      "/grant",
+      "asc",
+      0,
+      10,
+      false,
+      [],
+    );
+    expect(none.total).toBe(0);
+    expect(none.files).toEqual([]);
   });
 
   // Keyset pagination: the caller passes back the cursor of the previous
@@ -607,6 +689,8 @@ describe("FileData", () => {
       "asc",
       0,
       50,
+      false,
+      null,
     );
     expect(folderRecAll.total).toBe(2);
 
@@ -618,6 +702,7 @@ describe("FileData", () => {
       0,
       50,
       true,
+      null,
     );
     expect(folderRecFav.total).toBe(1);
     expect(folderRecFav.files.map((f) => f.id)).toEqual(["cl-fav"]);

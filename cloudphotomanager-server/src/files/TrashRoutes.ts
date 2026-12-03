@@ -92,12 +92,13 @@ export class TrashRoutes {
       if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      if (!req.body.fileIdList || req.body.fileIdList.length === 0) {
+      const fileIdList = req.body?.fileIdList;
+      if (!Array.isArray(fileIdList) || fileIdList.length === 0) {
         return res.status(400).send({ error: "Missing parameter: fileIdList" });
       }
       let restoredCount = 0;
       const restoredFileIds: string[] = [];
-      for (const fileId of req.body.fileIdList) {
+      for (const fileId of fileIdList) {
         const file = await FileDataGet(span, fileId);
         if (!file) {
           return res.status(404).send({ error: "File not found" });
@@ -125,13 +126,14 @@ export class TrashRoutes {
       if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      if (!req.body.fileIdList || req.body.fileIdList.length === 0) {
+      const fileIdList = req.body?.fileIdList;
+      if (!Array.isArray(fileIdList) || fileIdList.length === 0) {
         return res.status(400).send({ error: "Missing parameter: fileIdList" });
       }
       // Only currently-trashed files can be purged: the actual cloud delete
       // is done by the fileDelete queue operation on rows the folder sync
       // still reconciles.
-      for (const fileId of req.body.fileIdList) {
+      for (const fileId of fileIdList) {
         const file = await FileDataGet(span, fileId);
         if (!file) {
           return res.status(404).send({ error: "File not found" });
@@ -146,7 +148,7 @@ export class TrashRoutes {
         }
       }
       const accountId = req.params.accountId;
-      for (const fileId of req.body.fileIdList) {
+      for (const fileId of fileIdList) {
         SyncQueueQueueItem(
           accountId,
           `fileDelete:${accountId}:${fileId}`,

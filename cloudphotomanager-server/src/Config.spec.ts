@@ -48,4 +48,19 @@ describe("Config", () => {
       }
     }
   });
+
+  it("defaults the session cookie and setup-token settings", () => {
+    const prevSecure = process.env.COOKIE_SECURE;
+    const prevSetup = process.env.SETUP_TOKEN;
+    delete process.env.COOKIE_SECURE;
+    delete process.env.SETUP_TOKEN;
+    try {
+      const config = new Config();
+      expect(config.COOKIE_SECURE).toBe("auto");
+      expect(config.SETUP_TOKEN).toBe("");
+    } finally {
+      if (prevSecure !== undefined) process.env.COOKIE_SECURE = prevSecure;
+      if (prevSetup !== undefined) process.env.SETUP_TOKEN = prevSetup;
+    }
+  });
 });

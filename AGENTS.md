@@ -35,15 +35,21 @@ for the cross-device login-code toolkit (`LoginCodesRoutes`,
 `createLoginCodesStoreCommonUtils`, the `LOGIN_CODE_*` config fields); the
 session deviation above is still intentional and unchanged.
 
+`COOKIE_SECURE` (`auto`/`true`/`false`) controls the `Secure` attribute and the
+`__Host-token` cookie name; the server reads and clears both `__Host-token` and
+the legacy `token` so a policy change does not strand sessions. `SETUP_TOKEN`
+optionally gates the first-admin bootstrap on an `x-setup-token` header.
+
 ### Login with a code
 
 The cross-device "login with a code" routes are mounted at
 `/api/users/login-codes` only when `LOGIN_CODE_ENABLED` is true at boot
 (`cloudphotomanager-server/src/users/LoginCodes.ts`). The approved `POST /poll`
 response keeps the JWT out of the JSON body: a scoped `onSend` hook writes it
-to the same signed httpOnly `token` cookie the password login uses and leaves a
-constant sentinel in the body. The web never reads or stores a token for this
-flow — after approval it reloads the session from the cookie.
+to the same signed httpOnly session cookie the password login uses (`token`, or
+`__Host-token` when `COOKIE_SECURE` resolves to Secure) and leaves a constant
+sentinel in the body. The web never reads or stores a token for this flow —
+after approval it reloads the session from the cookie.
 
 
 ### CSS Centralization (cloudphotomanager-web)

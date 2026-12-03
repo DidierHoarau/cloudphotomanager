@@ -157,11 +157,52 @@ describe("UserRoutes", () => {
       url: "/api/users/logout",
     });
     expect(res.statusCode).toBe(200);
-    const setCookie = ([] as string[]).concat(
+    const setCookies = ([] as string[]).concat(
       res.headers["set-cookie"] as any,
-    )[0];
-    expect(setCookie).toContain("token=");
-    expect(setCookie).toContain("Expires=");
+    );
+    expect(setCookies.some((c) => c.startsWith("token="))).toBe(true);
+    expect(setCookies.some((c) => c.startsWith("__Host-token="))).toBe(true);
+    expect(setCookies[0]).toContain("Expires=");
+  });
+
+  it("sets a Secure __Host- session cookie when COOKIE_SECURE is true", async () => {
+    // A dedicated user: logging out bumps the token version, which would
+    // invalidate later renewal tests that mint tokens for "alice".
+    await routeSpecAddUser(ctx, {
+      name: "secure-cookie",
+      password: "pw-secure-cookie",
+    });
+    ctx.config.COOKIE_SECURE = "true";
+    try {
+      const login = await ctx.fastify.inject({
+        method: "POST",
+        url: "/api/users/session",
+        payload: { name: "secure-cookie", password: "pw-secure-cookie" },
+      });
+      expect(login.statusCode).toBe(201);
+      const setCookies = ([] as string[]).concat(
+        login.headers["set-cookie"] as any,
+      );
+      expect(setCookies).toHaveLength(1);
+      expect(setCookies[0]).toContain("__Host-token=");
+      expect(setCookies[0]).toContain("Secure");
+      expect(setCookies[0].toLowerCase()).toContain("httponly");
+      expect(setCookies[0].toLowerCase()).toContain("samesite=lax");
+      expect(setCookies[0]).toContain("Path=/");
+
+      const logout = await ctx.fastify.inject({
+        method: "POST",
+        url: "/api/users/logout",
+        headers: { cookie: setCookies[0].split(";")[0] },
+      });
+      const cleared = ([] as string[]).concat(
+        logout.headers["set-cookie"] as any,
+      );
+      expect(cleared.some((c) => c.startsWith("token="))).toBe(true);
+      expect(cleared.some((c) => c.startsWith("__Host-token="))).toBe(true);
+    } finally {
+      ctx.config.COOKIE_SECURE = "auto";
+    }
   });
 
   it("validates access from header and cookie credentials", async () => {
