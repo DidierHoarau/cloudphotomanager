@@ -136,6 +136,8 @@ spec:
               value: "true"
             - name: IMAGE_CLASSIFICATION_MODEL
               value: "Xenova/mobilenet_v2_1.0_224" # HuggingFace ONNX model
+            - name: NODE_MAX_OLD_SPACE_SIZE
+              value: "448" # V8 old-space cap (MiB); must stay below the memory limit
             # OpenTelemetry configuration (optional)
             - name: OPENTELEMETRY_COLLECTOR_HTTP_TRACES
               value: "" # Set to your OpenTelemetry traces endpoint
@@ -149,6 +151,13 @@ spec:
               value: "60"
             - name: OPENTELEMETRY_COLLECT_AUTHORIZATION_HEADER
               value: "" # Optional authorization header for OpenTelemetry collector
+          resources:
+            limits:
+              memory: 1Gi
+              cpu: 1
+            requests:
+              memory: 256Mi
+              cpu: 100m
           volumeMounts:
             - mountPath: /data
               name: pod-volume
@@ -180,3 +189,26 @@ spec:
     requests:
       storage: 100Gi
 ```
+
+## Resource sizing
+
+Image classification (ONNX Runtime via `@huggingface/transformers`) loads a
+model and decoded pixels, and it runs alongside nginx, sharp/libvips and pm2 in
+the same container. Size the container for that:
+
+| Resource                           | Value                         |
+| ---------------------------------- | ----------------------------- |
+| Container memory limit             | `1Gi`                         |
+| Container memory request           | `256Mi`                       |
+| Main Node heap cap                 | `448` MiB (`NODE_MAX_OLD_SPACE_SIZE`) |
+| Classification worker heap cap     | `256` MiB (`IMAGE_CLASSIFICATION_WORKER_HEAP_MB`) |
+
+The two V8 old-space caps (448 + 256 = 704 MiB) stay well below the 1 Gi limit,
+leaving roughly 300 MiB for native allocations (nginx, sharp-libvips, ONNX
+Runtime, pm2). Keep the heap cap strictly below the memory limit so Node runs
+garbage collection instead of being OOMKilled. Larger models (e.g.
+`Xenova/vit-base-patch16-224`, ~340 MB) need a larger limit and heap. The
+server starts with `autorestart: true`, so a crashed API process is restarted
+instead of taking the container down, and classification inference runs off the
+main event loop so a burst of images does not block API requests.
+

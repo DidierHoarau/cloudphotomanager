@@ -18,12 +18,17 @@ spec:
       containers:
         - image: cloudphotomanager
           name: cloudphotomanager
+          env:
+            # Keep the V8 old-space cap below the container memory limit; the
+            # classification worker isolate is capped separately in code.
+            - name: NODE_MAX_OLD_SPACE_SIZE
+              value: "448"
           resources:
             limits:
-              memory: 500Mi
+              memory: 1Gi
               cpu: 1
             requests:
-              memory: 20Mi
+              memory: 256Mi
               cpu: 100m
           volumeMounts:
             - mountPath: /data
