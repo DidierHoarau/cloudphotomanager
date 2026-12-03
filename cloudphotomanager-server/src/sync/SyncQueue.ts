@@ -118,7 +118,41 @@ const promisePoolBatch = new PromisePool(1, 5 * 3600 * 1000);
 
 type BroadcastFn = (message: any) => void;
 let broadcastFn: BroadcastFn | null = null;
+// Idle safety timeout: the processor parks on a wake signal when the pools are
+// full or nothing is dispatchable, and rechecks at least this often.
+const QUEUE_WAKE_TIMEOUT_MS = 30_000;
+
 let queueProcessorRunning = false;
+// Resolver for the pending idle wait, set while the processor is parked.
+let queueProcessorWake: (() => void) | null = null;
+
+// Arms the parked processor so it re-dispatches as soon as a slot or an item
+// becomes available.
+function wakeQueueProcessor(): void {
+  const wake = queueProcessorWake;
+  queueProcessorWake = null;
+  if (wake) {
+    wake();
+  }
+}
+
+function waitForQueueProcessorWake(timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let handle: NodeJS.Timeout | null = setTimeout(() => {
+      queueProcessorWake = null;
+      handle = null;
+      resolve();
+    }, timeoutMs);
+    handle.unref?.();
+    queueProcessorWake = () => {
+      if (handle) {
+        clearTimeout(handle);
+        handle = null;
+      }
+      resolve();
+    };
+  });
+}
 
 // O(1) set of fileIds currently referenced by any queue row (waiting or
 // active). Kept in sync with the DB through enqueue/dequeue paths so the
@@ -152,7 +186,7 @@ export async function SyncQueueInit(
   // (including child processes).
   SyncQueueRegisterFunction(
     "SyncInventorySyncFolder",
-    async (account, data, priority, _signal) => {
+    async (account, data, priority, signal) => {
       const loadSpan = OTelTracer().startSpan("SyncQueueLoadFolder");
       const folder = await FolderDataGet(loadSpan, data.folderId);
       loadSpan.end();
@@ -162,7 +196,7 @@ export async function SyncQueueInit(
         );
         return;
       }
-      await SyncInventorySyncFolder(account, folder, priority);
+      await SyncInventorySyncFolder(account, folder, priority, signal);
     },
   );
   SyncQueueRegisterFunction(
@@ -408,10 +442,24 @@ export function SyncQueueQueueItem(
   const rowId = `${id}:${functionName}`;
   const existing = SqlDbUtilsQuerySQL(
     span,
-    "SELECT 1 FROM sync_queue WHERE id = ? LIMIT 1",
+    "SELECT priority, status FROM sync_queue WHERE id = ? LIMIT 1",
     [rowId],
   );
   if (existing.length > 0) {
+    // Dedupe: keep the single row, but let a more urgent request elevate a
+    // still-waiting duplicate instead of being silently dropped.
+    if (
+      existing[0].status === SyncQueueItemStatus.WAITING &&
+      Number(existing[0].priority) > priority
+    ) {
+      SqlDbUtilsExecSQL(
+        span,
+        "UPDATE sync_queue SET priority = ? WHERE id = ? AND status = ?",
+        [priority, rowId, SyncQueueItemStatus.WAITING],
+      );
+      scheduleBroadcastQueueUpdate();
+      wakeQueueProcessor();
+    }
     span.end();
     return;
   }
@@ -457,18 +505,37 @@ export function SyncQueueQueueFileItemsBulk(
   }
   const span = OTelTracer().startSpan("SyncQueueQueueFileItemsBulk");
   let queued = 0;
+  let elevated = false;
   const now = new Date().toISOString();
   try {
     for (let offset = 0; offset < items.length; offset += QUEUE_BULK_CHUNK_SIZE) {
       const chunk = items.slice(offset, offset + QUEUE_BULK_CHUNK_SIZE);
       const rowIds = chunk.map((item) => `${item.id}:${functionName}`);
-      const existing = new Set(
+      const existingRows: { id: string; priority: number; status: string }[] =
         SqlDbUtilsQuerySQL(
           span,
-          `SELECT id FROM sync_queue WHERE id IN (${rowIds.map(() => "?").join(", ")})`,
+          `SELECT id, priority, status FROM sync_queue WHERE id IN (${rowIds.map(() => "?").join(", ")})`,
           rowIds,
-        ).map((row: any) => row.id),
-      );
+        );
+      const existing = new Set(existingRows.map((row) => row.id));
+      // Same dedupe rule as SyncQueueQueueItem: elevate waiting duplicates
+      // instead of silently dropping a more urgent request.
+      const elevateIds = existingRows
+        .filter(
+          (row) =>
+            row.status === SyncQueueItemStatus.WAITING &&
+            Number(row.priority) > priority,
+        )
+        .map((row) => row.id);
+      if (elevateIds.length > 0) {
+        SqlDbUtilsExecSQL(
+          span,
+          "UPDATE sync_queue SET priority = ? WHERE status = ? " +
+            `AND id IN (${elevateIds.map(() => "?").join(", ")})`,
+          [priority, SyncQueueItemStatus.WAITING, ...elevateIds],
+        );
+        elevated = true;
+      }
       const missing = chunk.filter(
         (_item, index) => !existing.has(rowIds[index]),
       );
@@ -502,8 +569,9 @@ export function SyncQueueQueueFileItemsBulk(
       queued += missing.length;
     }
   } finally {
-    if (queued > 0) {
+    if (queued > 0 || elevated) {
       scheduleBroadcastQueueUpdate();
+      wakeQueueProcessor();
       processQueue();
     }
     span.end();
@@ -515,6 +583,9 @@ export function SyncQueueQueueFileItemsBulk(
 
 async function processQueue(): Promise<void> {
   if (queueProcessorRunning) {
+    // A caller just added work (or freed a slot): arm the parked processor so
+    // it re-dispatches immediately instead of waiting for the safety timeout.
+    wakeQueueProcessor();
     return;
   }
 
@@ -524,21 +595,23 @@ async function processQueue(): Promise<void> {
     while (true) {
       const dispatched = dispatchNextBatch();
 
-      if (dispatched === 0) {
-        const waitingRow = SqlDbUtilsQuerySQL(
-          undefined,
-          "SELECT 1 FROM sync_queue WHERE status = ? LIMIT 1",
-          [SyncQueueItemStatus.WAITING],
-        );
-        if (waitingRow.length === 0) {
-          break;
-        }
-        // Pools are full or nothing matches; wait before retrying.
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (dispatched > 0) {
+        // Keep filling free slots before parking.
         continue;
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const waitingRow = SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT 1 FROM sync_queue WHERE status = ? LIMIT 1",
+        [SyncQueueItemStatus.WAITING],
+      );
+      if (waitingRow.length === 0) {
+        break;
+      }
+      // Pools are full or nothing is dispatchable right now. Park until an
+      // item completes (wake) or the safety timeout fires, instead of polling
+      // the DB every second.
+      await waitForQueueProcessorWake(QUEUE_WAKE_TIMEOUT_MS);
     }
   } finally {
     queueProcessorRunning = false;
@@ -746,7 +819,9 @@ function dispatchItem(pool: PromisePool, item: SyncQueueItem): void {
         span.end();
       }
       scheduleBroadcastQueueUpdate();
-      // Ensure the processor keeps draining even after idle periods.
+      // A slot just freed up: arm the parked processor and ensure it runs even
+      // if it had already exited.
+      wakeQueueProcessor();
       processQueue();
     }
   };
@@ -1008,6 +1083,7 @@ export function SyncQueueSweepStuckActive(): number {
       }
     }
     scheduleBroadcastQueueUpdate();
+    wakeQueueProcessor();
     processQueue();
     return swept;
   } catch (err) {

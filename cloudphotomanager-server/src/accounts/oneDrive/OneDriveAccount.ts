@@ -182,15 +182,27 @@ export class OneDriveAccount implements Account {
   public async listFilesInFolder(
     context: Span,
     folder: Folder,
+    signal?: AbortSignal,
   ): Promise<File[]> {
-    return await OneDriveInventoryListFilesInFolder(context, this, folder);
+    return await OneDriveInventoryListFilesInFolder(
+      context,
+      this,
+      folder,
+      signal,
+    );
   }
 
   public async listFoldersInFolder(
     context: Span,
     folder: Folder,
+    signal?: AbortSignal,
   ): Promise<Folder[]> {
-    return await OneDriveInventoryListFoldersInFolder(context, this, folder);
+    return await OneDriveInventoryListFoldersInFolder(
+      context,
+      this,
+      folder,
+      signal,
+    );
   }
 
   public async downloadFile(
@@ -249,15 +261,25 @@ export class OneDriveAccount implements Account {
     await OneDriveFileOperationsDeleteFile(context, this, file);
   }
 
-  public async getFolder(context: Span, folder: Folder): Promise<Folder> {
-    return await OneDriveInventoryGetFolder(context, this, folder);
+  public async getFolder(
+    context: Span,
+    folder: Folder,
+    signal?: AbortSignal,
+  ): Promise<Folder> {
+    return await OneDriveInventoryGetFolder(context, this, folder, signal);
   }
 
   public async getFolderByPath(
     context: Span,
     folderpath: string,
+    signal?: AbortSignal,
   ): Promise<Folder> {
-    return await OneDriveInventoryGetFolderByPath(context, this, folderpath);
+    return await OneDriveInventoryGetFolderByPath(
+      context,
+      this,
+      folderpath,
+      signal,
+    );
   }
 
   public folderToEncodedAbsolute(relativePath: string): string {

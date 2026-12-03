@@ -17,7 +17,10 @@ import { AccountDefinition } from "../../model/AccountDefinition";
 import { File } from "../../model/File";
 import { Folder } from "../../model/Folder";
 import { AwsS3Account } from "./AwsS3Account";
-import { AwsS3AccountInventoryListFilesInFolder } from "./AwsS3AccountInventory";
+import {
+  AwsS3AccountInventoryListFilesInFolder,
+  AwsS3AccountInventoryListFoldersInFolder,
+} from "./AwsS3AccountInventory";
 
 interface FakeS3 {
   s3: S3Client;
@@ -56,9 +59,32 @@ function makeFakeS3(initialKeys: string[]): FakeS3 {
       if (command instanceof ListObjectsV2Command) {
         listCalls.push(command.input);
         const prefix = command.input.Prefix || "";
-        const keys = [...objects].filter((key) => key.startsWith(prefix));
+        const delimiter = command.input.Delimiter;
+        const keys = [...objects].filter((key) => key.startsWith(prefix)).sort();
+        if (delimiter) {
+          // Honour Delimiter like S3: keys below one more level collapse into
+          // CommonPrefixes instead of appearing in Contents.
+          const contents: any[] = [];
+          const commonPrefixes = new Set<string>();
+          for (const key of keys) {
+            const rest = key.slice(prefix.length);
+            const separator = rest.indexOf(delimiter);
+            if (separator >= 0) {
+              commonPrefixes.add(prefix + rest.slice(0, separator + 1));
+            } else {
+              contents.push({ Key: key, LastModified: new Date() });
+            }
+          }
+          return {
+            Contents: contents,
+            CommonPrefixes: [...commonPrefixes].sort().map((value) => ({
+              Prefix: value,
+            })),
+            IsTruncated: false,
+          };
+        }
         return {
-          Contents: keys.sort().map((key) => ({ Key: key })),
+          Contents: keys.map((key) => ({ Key: key })),
           IsTruncated: false,
         };
       }
@@ -286,6 +312,42 @@ describe("AwsS3Account", () => {
     expect(files.map((file) => file.filename).sort()).toEqual([
       "one.jpg",
       "two.jpg",
+    ]);
+  });
+
+  it("lists subfolders from CommonPrefixes without re-listing each child", async () => {
+    const accountDefinition = makeAccountDefinition();
+    accountDefinition.rootpath = "/";
+    const account = new AwsS3Account(accountDefinition);
+    const fake = makeFakeS3([
+      "2023/top.jpg",
+      "2023/a/one.jpg",
+      "2023/a/deep/two.jpg",
+      "2023/b/three.jpg",
+      "2024/other.jpg",
+    ]);
+    (account as any).getS3Client = async () => fake.s3;
+    const folder = new Folder(accountDefinition.id, "/2023");
+    folder.idCloud = "/2023";
+
+    const folders = await AwsS3AccountInventoryListFoldersInFolder(
+      span,
+      account,
+      fake.s3,
+      folder,
+    );
+
+    // Exactly one paginated listing for the whole folder (no per-prefix
+    // GetFolderByPath round trips).
+    expect(fake.listCalls).toHaveLength(1);
+    expect(fake.listCalls[0].Delimiter).toBe("/");
+    expect(folders.map((item) => item.folderpath).sort()).toEqual([
+      "/2023/a",
+      "/2023/b",
+    ]);
+    expect(folders.map((item) => item.idCloud).sort()).toEqual([
+      "2023/a",
+      "2023/b",
     ]);
   });
 

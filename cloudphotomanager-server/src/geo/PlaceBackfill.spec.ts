@@ -144,4 +144,45 @@ describe("PlaceBackfillRun", () => {
     });
     expect(second.processed).toBe(0);
   });
+
+  it("marks rows with malformed JSON as done instead of failing or looping", async () => {
+    const now = new Date().toISOString();
+    // Bypass JSON.stringify: store a value SQLite cannot parse as JSON.
+    SqlDbUtilsExecSQL(
+      span,
+      "INSERT INTO files (id, idCloud, accountId, folderId, filename, dateSync, " +
+        "dateUpdated, dateMedia, hash, info, metadata, trashed) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [
+        "file-bad-json",
+        "cloud/file-bad-json",
+        accountId,
+        "folder-1",
+        "file-bad-json.jpg",
+        now,
+        now,
+        now,
+        "hash-bad",
+        '{"exif": {broken',
+        "{}",
+        0,
+      ],
+    );
+
+    const result = await PlaceBackfillRun(span, {
+      geocoder: PlaceGeocoderFromDataset(fixture),
+      batchSize: 2,
+    });
+    expect(result.processed).toBe(1);
+    expect(result.none).toBe(1);
+    expect(placeRow("file-bad-json").placeStatus).toBe("none");
+
+    // The row left the backfill set: a second run is a no-op, so the
+    // json_extract-based selection cannot choke on it again.
+    const again = await PlaceBackfillRun(span, {
+      geocoder: PlaceGeocoderFromDataset(fixture),
+      batchSize: 2,
+    });
+    expect(again.processed).toBe(0);
+  });
 });

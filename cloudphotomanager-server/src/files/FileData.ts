@@ -396,6 +396,287 @@ export async function FileDataDelete(
   span.end();
 }
 
+// Batched write helpers: the inventory reconciler produces sets of rows and
+// must not issue one round trip per item. Each helper runs inside a single
+// transaction and chunks its statement so a large folder sync stays bounded.
+const FILE_BATCH_INSERT_CHUNK_SIZE = 50;
+const FILE_BATCH_ID_CHUNK_SIZE = 200;
+
+function chunkItems<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
+function idsPlaceholders(count: number): string {
+  return Array.from({ length: count }, () => "?").join(", ");
+}
+
+export async function FileDataAddBatch(
+  context: Span,
+  files: File[],
+): Promise<void> {
+  if (files.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan("FileDataAddBatch", context);
+  try {
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const chunk of chunkItems(files, FILE_BATCH_INSERT_CHUNK_SIZE)) {
+        const values = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ");
+        const params: any[] = [];
+        for (const file of chunk) {
+          params.push(
+            file.id,
+            file.idCloud,
+            file.accountId,
+            file.filename,
+            file.folderId,
+            file.hash || "",
+            file.dateUpdated.toISOString(),
+            file.dateSync.toISOString(),
+            file.dateMedia ? file.dateMedia.toISOString() : null,
+            JSON.stringify(file.info),
+            JSON.stringify(file.metadata),
+          );
+        }
+        SqlDbUtilsExecSQL(
+          span,
+          "INSERT INTO files (id, idCloud, accountId, filename, folderId, hash, dateUpdated, dateSync, dateMedia, info, metadata) " +
+            `VALUES ${values} ` +
+            "ON CONFLICT(id) DO UPDATE SET " +
+            "  idCloud = excluded.idCloud, " +
+            "  accountId = excluded.accountId, " +
+            "  filename = excluded.filename, " +
+            "  folderId = excluded.folderId, " +
+            "  hash = excluded.hash, " +
+            "  dateUpdated = excluded.dateUpdated, " +
+            "  dateSync = excluded.dateSync, " +
+            "  dateMedia = excluded.dateMedia, " +
+            "  info = excluded.info, " +
+            "  metadata = excluded.metadata, " +
+            "  syncGone = 0, " +
+            "  syncFailCount = 0, " +
+            "  lastSyncError = NULL, " +
+            "  lastSyncAttempt = NULL ",
+          params,
+        );
+      }
+    });
+    apply();
+    for (const accountId of new Set(files.map((file) => file.accountId))) {
+      FolderDataCacheCountsMarkDirty(accountId);
+    }
+  } finally {
+    span.end();
+  }
+}
+
+// Same SQL and semantics as FileDataUpdate, one prepared statement per row
+// inside a single transaction.
+export async function FileDataUpdateBatch(
+  context: Span,
+  files: File[],
+): Promise<void> {
+  if (files.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan("FileDataUpdateBatch", context);
+  try {
+    const statement = SqlDbUtilsGetDatabase().prepare(
+      "UPDATE files " +
+        " SET idCloud = ?, accountId = ?, filename = ?, folderId = ?, hash = ?, " +
+        "     dateUpdated = ?, dateSync = ?, dateMedia = ?, info = ?, metadata = ? " +
+        " WHERE id = ? ",
+    );
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const file of files) {
+        statement.run(
+          file.idCloud,
+          file.accountId,
+          file.filename,
+          file.folderId,
+          file.hash || "",
+          file.dateUpdated.toISOString(),
+          file.dateSync.toISOString(),
+          file.dateMedia.toISOString(),
+          JSON.stringify(file.info),
+          JSON.stringify(file.metadata),
+          file.id,
+        );
+      }
+    });
+    apply();
+    for (const accountId of new Set(files.map((file) => file.accountId))) {
+      FolderDataCacheCountsMarkDirty(accountId);
+    }
+  } finally {
+    span.end();
+  }
+}
+
+export async function FileDataClearSyncGoneBatch(
+  context: Span,
+  ids: string[],
+): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan("FileDataClearSyncGoneBatch", context);
+  try {
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const chunk of chunkItems(ids, FILE_BATCH_ID_CHUNK_SIZE)) {
+        SqlDbUtilsExecSQL(
+          span,
+          `UPDATE files SET syncGone = 0 WHERE id IN (${idsPlaceholders(chunk.length)}) AND COALESCE(syncGone, 0) > 0`,
+          chunk,
+        );
+      }
+    });
+    apply();
+  } finally {
+    span.end();
+  }
+}
+
+// Content changed under the same name: cached keywords must be regenerated.
+export async function FileDataResetKeywordsBatch(
+  context: Span,
+  ids: string[],
+): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan("FileDataResetKeywordsBatch", context);
+  try {
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const chunk of chunkItems(ids, FILE_BATCH_ID_CHUNK_SIZE)) {
+        SqlDbUtilsExecSQL(
+          span,
+          `UPDATE files SET keywords = NULL WHERE id IN (${idsPlaceholders(chunk.length)})`,
+          chunk,
+        );
+      }
+    });
+    apply();
+  } finally {
+    span.end();
+  }
+}
+
+export async function FileDataResetPlaceBatch(
+  context: Span,
+  ids: string[],
+): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan("FileDataResetPlaceBatch", context);
+  try {
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const chunk of chunkItems(ids, FILE_BATCH_ID_CHUNK_SIZE)) {
+        SqlDbUtilsExecSQL(
+          span,
+          `UPDATE files SET placeCountry = NULL, placeCountryCode = NULL, placeRegion = NULL, placeCity = NULL, placeStatus = NULL WHERE id IN (${idsPlaceholders(chunk.length)})`,
+          chunk,
+        );
+      }
+    });
+    apply();
+  } finally {
+    span.end();
+  }
+}
+
+export async function FileDataRecordSyncSuccessBatch(
+  context: Span,
+  ids: string[],
+): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan("FileDataRecordSyncSuccessBatch", context);
+  try {
+    const now = new Date().toISOString();
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const chunk of chunkItems(ids, FILE_BATCH_ID_CHUNK_SIZE)) {
+        SqlDbUtilsExecSQL(
+          span,
+          `UPDATE files SET syncFailCount = 0, lastSyncError = NULL, lastSyncAttempt = ?, syncGone = 0 WHERE id IN (${idsPlaceholders(chunk.length)}) AND (COALESCE(syncFailCount, 0) > 0 OR COALESCE(syncGone, 0) > 0)`,
+          [now, ...chunk],
+        );
+      }
+    });
+    apply();
+  } finally {
+    span.end();
+  }
+}
+
+export async function FileDataMarkPlaceNoneBatch(
+  context: Span,
+  ids: string[],
+): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan("FileDataMarkPlaceNoneBatch", context);
+  try {
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const chunk of chunkItems(ids, FILE_BATCH_ID_CHUNK_SIZE)) {
+        SqlDbUtilsExecSQL(
+          span,
+          `UPDATE files SET placeStatus = 'none' WHERE id IN (${idsPlaceholders(chunk.length)})`,
+          chunk,
+        );
+      }
+    });
+    apply();
+  } finally {
+    span.end();
+  }
+}
+
+// Same cleanup as FileDataDelete for a set of ids, in one transaction.
+export async function FileDataDeleteBatch(
+  context: Span,
+  ids: string[],
+  accountId: string,
+): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  const span = OTelTracer().startSpan("FileDataDeleteBatch", context);
+  try {
+    const apply = SqlDbUtilsGetDatabase().transaction(() => {
+      for (const chunk of chunkItems(ids, FILE_BATCH_ID_CHUNK_SIZE)) {
+        const placeholders = idsPlaceholders(chunk.length);
+        SqlDbUtilsExecSQL(
+          span,
+          `DELETE FROM album_items WHERE fileId IN (${placeholders})`,
+          chunk,
+        );
+        SqlDbUtilsExecSQL(
+          span,
+          `UPDATE albums SET coverFileId = NULL WHERE coverFileId IN (${placeholders})`,
+          chunk,
+        );
+        SqlDbUtilsExecSQL(
+          span,
+          `DELETE FROM files WHERE id IN (${placeholders})`,
+          chunk,
+        );
+      }
+    });
+    apply();
+    FolderDataCacheCountsMarkDirty(accountId);
+  } finally {
+    span.end();
+  }
+}
+
 // Returns the post-increment consecutive-failure count so callers can detect
 // the retry-cap transition (fires the persistent-failure webhook exactly once
 // per failure streak).
@@ -748,34 +1029,58 @@ export async function FileDataDeleteNoFolder(
   span.end();
 }
 
-export async function FileDataListForAccountPaginated(
+export interface FileDataAccountPageCursor {
+  dateMedia: string | null;
+  id: string;
+}
+
+// Keyset pagination over the account's non-trashed files ordered by
+// (dateMedia DESC, id DESC). The client passes the cursor returned by the
+// previous page, so no COUNT and no deep OFFSET is needed. NULL dateMedia
+// sorts last in SQLite DESC: the first page naturally walks into them and the
+// cursor then switches to the `dateMedia IS NULL` tail.
+export async function FileDataListForAccountPage(
   context: Span,
   accountId: string,
-  page: number,
+  cursor: FileDataAccountPageCursor | null,
   pageSize: number,
-): Promise<{ files: File[]; total: number }> {
-  const span = OTelTracer().startSpan(
-    "FileDataListForAccountPaginated",
-    context,
-  );
-  const offset = page * pageSize;
-  const countRaw = await SqlDbUtilsQuerySQL(
-    span,
-    "SELECT COUNT(*) as count FROM files WHERE accountId = ? AND COALESCE(trashed, 0) = 0",
-    [accountId],
-  );
-  const total = countRaw.length > 0 ? countRaw[0].count : 0;
-  const rawData = await SqlDbUtilsQuerySQL(
-    span,
-    "SELECT * FROM files WHERE accountId = ? AND COALESCE(trashed, 0) = 0 ORDER BY dateMedia DESC, id DESC LIMIT ? OFFSET ?",
-    [accountId, pageSize, offset],
-  );
-  const files: File[] = [];
-  rawData.forEach((fileRaw) => {
-    files.push(FileDataFromRaw(fileRaw));
-  });
-  span.end();
-  return { files, total };
+): Promise<{
+  files: File[];
+  nextCursor: FileDataAccountPageCursor | null;
+}> {
+  const span = OTelTracer().startSpan("FileDataListForAccountPage", context);
+  try {
+    const conditions = ["accountId = ?", "COALESCE(trashed, 0) = 0"];
+    const params: any[] = [accountId];
+    if (cursor) {
+      if (cursor.dateMedia !== null) {
+        conditions.push(
+          "(dateMedia < ? OR dateMedia IS NULL OR (dateMedia = ? AND id < ?))",
+        );
+        params.push(cursor.dateMedia, cursor.dateMedia, cursor.id);
+      } else {
+        conditions.push("dateMedia IS NULL AND id < ?");
+        params.push(cursor.id);
+      }
+    }
+    params.push(pageSize);
+    const rawData = await SqlDbUtilsQuerySQL(
+      span,
+      `SELECT * FROM files WHERE ${conditions.join(" AND ")} ORDER BY dateMedia DESC, id DESC LIMIT ?`,
+      params,
+    );
+    const files: File[] = [];
+    rawData.forEach((fileRaw) => {
+      files.push(FileDataFromRaw(fileRaw));
+    });
+    const lastRaw = rawData.length > 0 ? rawData[rawData.length - 1] : null;
+    const nextCursor = lastRaw
+      ? { dateMedia: lastRaw.dateMedia ?? null, id: lastRaw.id }
+      : null;
+    return { files, nextCursor };
+  } finally {
+    span.end();
+  }
 }
 
 export async function FileDataListTrashPaginated(
@@ -819,18 +1124,28 @@ export async function FileDataListTrashPaginated(
   return { files, total };
 }
 
+export interface FileDataExpiredTrashRow {
+  id: string;
+  accountId: string;
+  filename: string;
+}
+
 export async function FileDataListExpiredTrash(
   context: Span,
   cutoffIso: string,
-): Promise<string[]> {
+): Promise<FileDataExpiredTrashRow[]> {
   const span = OTelTracer().startSpan("FileDataListExpiredTrash", context);
   const rawData = await SqlDbUtilsQuerySQL(
     span,
-    "SELECT id FROM files WHERE COALESCE(trashed, 0) = 1 AND dateTrashed IS NOT NULL AND dateTrashed < ? ",
+    "SELECT id, accountId, filename FROM files WHERE COALESCE(trashed, 0) = 1 AND dateTrashed IS NOT NULL AND dateTrashed < ? ",
     [cutoffIso],
   );
   span.end();
-  return rawData.map((row: any) => row.id);
+  return rawData.map((row: any) => ({
+    id: row.id,
+    accountId: row.accountId,
+    filename: row.filename,
+  }));
 }
 
 export async function FileDataListAccountMonths(

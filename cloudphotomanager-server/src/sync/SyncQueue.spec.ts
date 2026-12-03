@@ -231,4 +231,116 @@ describe("SyncQueue reliability", () => {
         .some((failure) => failure.data?.folderId === "folder-scheduled"),
     ).toBe(false);
   });
+
+  it("elevates a waiting duplicate instead of dropping a more urgent request", async () => {
+    let releaseBlocker: () => void = () => undefined;
+    const blockerDone = new Promise<void>((resolve) => {
+      releaseBlocker = resolve;
+    });
+    syncQueue.SyncQueueRegisterFunction("testBlocker", () => blockerDone);
+    let elevateRan = false;
+    syncQueue.SyncQueueRegisterFunction("testElevate", async () => {
+      elevateRan = true;
+    });
+
+    // Occupy the single BATCH slot so the duplicate stays WAITING.
+    syncQueue.SyncQueueQueueItem(
+      accountId,
+      "blocker-id",
+      {},
+      "testBlocker",
+      SyncQueueItemPriority.BATCH,
+    );
+    await waitUntil("blocker running", () =>
+      queueRows().some(
+        (row) =>
+          row.id === "blocker-id:testBlocker" &&
+          row.status === SyncQueueItemStatus.ACTIVE,
+      ),
+    );
+
+    syncQueue.SyncQueueQueueItem(
+      accountId,
+      "dedupe-id",
+      {},
+      "testElevate",
+      SyncQueueItemPriority.BATCH,
+    );
+    const waitingBefore = queueRows().find(
+      (row) => row.id === "dedupe-id:testElevate",
+    );
+    expect(waitingBefore.status).toBe(SyncQueueItemStatus.WAITING);
+    expect(Number(waitingBefore.priority)).toBe(SyncQueueItemPriority.BATCH);
+
+    // Re-queueing the same operation at a higher priority must promote the
+    // waiting row; silently dropping it would leave the urgent work stale.
+    syncQueue.SyncQueueQueueItem(
+      accountId,
+      "dedupe-id",
+      {},
+      "testElevate",
+      SyncQueueItemPriority.INTERACTIVE,
+    );
+    const elevated = queueRows().find(
+      (row) => row.id === "dedupe-id:testElevate",
+    );
+    expect(Number(elevated.priority)).toBe(SyncQueueItemPriority.INTERACTIVE);
+    expect(elevated.status).toBe(SyncQueueItemStatus.WAITING);
+
+    releaseBlocker();
+    await waitUntil("elevated item ran", () => elevateRan);
+    await waitUntil("this test's rows completed", () =>
+      queueRows().every(
+        (row) =>
+          row.id !== "blocker-id:testBlocker" &&
+          row.id !== "dedupe-id:testElevate",
+      ),
+    );
+  });
+
+  it("elevates waiting duplicates hit by a bulk enqueue", async () => {
+    let release: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    syncQueue.SyncQueueRegisterFunction("testBulkHold", () => done);
+    const now = new Date().toISOString();
+    for (const id of ["bulk-a", "bulk-b"]) {
+      SqlDbUtilsExecSQL(
+        span,
+        "INSERT INTO sync_queue " +
+          "(id, accountId, functionName, priority, status, data, fileIds, dateCreated) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+          `${id}:testBulkHold`,
+          accountId,
+          "testBulkHold",
+          SyncQueueItemPriority.BATCH,
+          SyncQueueItemStatus.WAITING,
+          "{}",
+          "[]",
+          now,
+        ],
+      );
+    }
+
+    const queued = syncQueue.SyncQueueQueueFileItemsBulk(
+      "testBulkHold",
+      [
+        { id: "bulk-a", accountId },
+        { id: "bulk-b", accountId },
+      ],
+      SyncQueueItemPriority.INTERACTIVE,
+    );
+    expect(queued).toBe(0);
+    for (const id of ["bulk-a", "bulk-b"]) {
+      const row = queueRows().find((r) => r.id === `${id}:testBulkHold`);
+      expect(Number(row.priority)).toBe(SyncQueueItemPriority.INTERACTIVE);
+    }
+
+    release();
+    await waitUntil("bulk rows completed", () =>
+      queueRows().every((row) => !row.id.endsWith(":testBulkHold")),
+    );
+  });
 });

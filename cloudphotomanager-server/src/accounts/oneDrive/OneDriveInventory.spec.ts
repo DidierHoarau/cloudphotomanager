@@ -199,4 +199,109 @@ describe("OneDriveInventory", () => {
       expect(files[0].hash).toBe("");
     });
   });
+
+  describe("Graph request resilience", () => {
+    it("retries a throttled request (429) with backoff and then succeeds", async () => {
+      jest.useFakeTimers();
+      try {
+        mockedAxiosGet
+          .mockRejectedValueOnce({ response: { status: 429 } })
+          .mockResolvedValueOnce({ data: { id: "folder-cloud-id" } })
+          .mockResolvedValueOnce({ data: { value: [] } });
+
+        const run = OneDriveInventoryListFilesInFolder(
+          mockSpan,
+          oneDriveAccount as never,
+          folder,
+        );
+        await jest.advanceTimersByTimeAsync(1000);
+
+        await expect(run).resolves.toEqual([]);
+        expect(mockedAxiosGet).toHaveBeenCalledTimes(3);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("does not retry a non-retryable status like 404", async () => {
+      mockedAxiosGet.mockRejectedValueOnce({ response: { status: 404 } });
+
+      await expect(
+        OneDriveInventoryListFilesInFolder(
+          mockSpan,
+          oneDriveAccount as never,
+          folder,
+        ),
+      ).rejects.toMatchObject({ response: { status: 404 } });
+      expect(mockedAxiosGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives up after the maximum attempts on persistent 503", async () => {
+      jest.useFakeTimers();
+      try {
+        mockedAxiosGet.mockRejectedValue({ response: { status: 503 } });
+
+        const run = OneDriveInventoryListFilesInFolder(
+          mockSpan,
+          oneDriveAccount as never,
+          folder,
+        );
+        const assertion = expect(run).rejects.toMatchObject({
+          response: { status: 503 },
+        });
+        await jest.advanceTimersByTimeAsync(5000);
+        await assertion;
+        expect(mockedAxiosGet).toHaveBeenCalledTimes(3);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("stops instead of retrying once the caller aborts", async () => {
+      jest.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        mockedAxiosGet.mockRejectedValue({ response: { status: 503 } });
+
+        const run = OneDriveInventoryListFilesInFolder(
+          mockSpan,
+          oneDriveAccount as never,
+          folder,
+          controller.signal,
+        );
+        // Enter the retry backoff, then abort: the pending retry must be
+        // cancelled rather than firing another HTTP request.
+        await jest.advanceTimersByTimeAsync(100);
+        controller.abort();
+
+        await expect(run).rejects.toBeInstanceOf(Error);
+        expect(mockedAxiosGet).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("bounds each Graph call with a timeout and forwards the signal", async () => {
+      mockedAxiosGet
+        .mockResolvedValueOnce({ data: { id: "folder-cloud-id" } })
+        .mockResolvedValueOnce({ data: { value: [] } });
+      const controller = new AbortController();
+
+      await OneDriveInventoryListFilesInFolder(
+        mockSpan,
+        oneDriveAccount as never,
+        folder,
+        controller.signal,
+      );
+
+      expect(mockedAxiosGet).toHaveBeenCalledTimes(2);
+      for (const call of mockedAxiosGet.mock.calls) {
+        expect(call[1]).toMatchObject({
+          timeout: 30000,
+          signal: controller.signal,
+        });
+        expect(call[1].headers.Authorization).toBe("Bearer test-token");
+      }
+    });
+  });
 });

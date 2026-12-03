@@ -11,8 +11,9 @@ import {
   FileDataGetFileCacheDir,
   FileDataGetFileTmpDir,
   FileDataListByFolder,
-  FileDataListForAccountPaginated,
+  FileDataListForAccountPage,
   FileDataListIdsForAccount,
+  FileDataAccountPageCursor,
   FileDataRecordEnrichmentDisabled,
   FileDataRecordEnrichmentFailure,
   FileDataRecordEnrichmentPending,
@@ -110,10 +111,12 @@ export async function SyncFileCacheCheckFolder(
   span.end();
 }
 
+// Only the id is needed to locate the cache directory: callers (inventory
+// reconciliation, rebuild) do not have to load the full row.
 export async function SyncFileCacheRemoveFile(
   context: Span,
   account: Account,
-  file: File,
+  file: { id: string },
 ) {
   const span = OTelTracer().startSpan("SyncFileCacheRemoveFile", context);
   const cacheDir = await FileDataGetFileCacheDir(
@@ -162,13 +165,22 @@ export async function SyncFileCacheCheckAsync(
   priority: SyncQueueItemPriority = SyncQueueItemPriority.NORMAL,
 ) {
   const span = OTelTracer().startSpan("SyncFileCacheCheckFileFromId");
-  await SyncFileCacheCheckFile(
-    span,
-    await AccountFactoryGetAccountImplementation(accountId),
-    await FileDataGet(span, fileId),
-    priority,
-  );
-  span.end();
+  try {
+    const file = await FileDataGet(span, fileId);
+    if (!file) {
+      // The row may have been deleted between the queue request and this run.
+      logger.info(`File ${fileId} not found, skipping cache check`, span);
+      return;
+    }
+    await SyncFileCacheCheckFile(
+      span,
+      await AccountFactoryGetAccountImplementation(accountId),
+      file,
+      priority,
+    );
+  } finally {
+    span.end();
+  }
 }
 
 export async function SyncFileCacheCheckFile(
@@ -405,6 +417,9 @@ async function generateThumbnailWhenCloudThumbnailUnavailable(
   await account.downloadFile(span, file, tmpDir, tmpFileName);
   const fullPath = `${tmpDir}/${tmpFileName}`;
   let sourcePath = fullPath;
+  // Probe the DOWNLOADED path: this is the only place the original bytes
+  // exist, and converting HEIC/HEIF content through ImageMagick (system
+  // libheif) keeps it away from sharp's bundled libheif (SIGSEGV risk).
   if (isHeicContentFile(fullPath)) {
     await SystemCommand.executeFile(
       `${config.TOOLS_DIR}/tools-image-convert-raw.sh`,
@@ -858,62 +873,37 @@ export async function syncThumbnail(
           throw err;
         });
     } else {
-      // Also handle files that have HEIC/HEIF content despite a non-HEIC
-      // extension (e.g. Samsung MVIMG_*.jpg which contains a HEIC stream).
-      // Quick magic-byte check avoids triggering sharp's libheif GObject
-      // SIGSEGV (see above).
-      const isHeicContent = isHeicContentFile(
-        `${tmpDir}/tmp_tumbnail/${tmpFileName}`,
-      );
-      if (isHeicContent) {
-        await account
-          .downloadFile(span, file, tmpDir, tmpFileName)
-          .then(async () => {
-            await SystemCommand.executeFile(
-              `${config.TOOLS_DIR}/tools-image-convert-raw.sh`,
-              [`${tmpDir}/${tmpFileName}`, `${tmpDir}/${tmpFileName}_raw.jpg`],
-              { signal },
-            );
-            await sharp(`${tmpDir}/${tmpFileName}_raw.jpg`)
-              .rotate()
-              .withMetadata()
-              .resize({ width: 300 })
-              .toFile(`${cacheDir}/thumbnail.webp`);
-          })
-          .catch((err) => {
-            logger.warn(
-              `Error Synchronizing Thumbnail for HEIC content file: ${err?.message ?? err}`,
+      // Files whose HEIC/HEIF content hides behind a non-HEIC extension (e.g.
+      // Samsung MVIMG_*.jpg) are not detected here: their content is only
+      // known after the full file is downloaded. The cloud thumbnail is tried
+      // first; when it is unavailable, the full-file fallback probes the
+      // downloaded bytes before sharp ever touches them (see
+      // generateThumbnailWhenCloudThumbnailUnavailable).
+      await account
+        .downloadThumbnail(span, file, `${tmpDir}/tmp_tumbnail`, tmpFileName)
+        .then(async () => {
+          await sharp(`${tmpDir}/tmp_tumbnail/${tmpFileName}`)
+            .rotate()
+            .withMetadata()
+            .resize({ width: 300 })
+            .toFile(`${cacheDir}/thumbnail.webp`);
+        })
+        .catch(async (err) => {
+          if (err instanceof ThumbnailNotAvailableError) {
+            await generateThumbnailWhenCloudThumbnailUnavailable(
               span,
+              account,
+              file,
+              cacheDir,
+              tmpDir,
+              tmpFileName,
+              signal,
             );
-            throw err;
-          });
-      } else {
-        await account
-          .downloadThumbnail(span, file, `${tmpDir}/tmp_tumbnail`, tmpFileName)
-          .then(async () => {
-            await sharp(`${tmpDir}/tmp_tumbnail/${tmpFileName}`)
-              .rotate()
-              .withMetadata()
-              .resize({ width: 300 })
-              .toFile(`${cacheDir}/thumbnail.webp`);
-          })
-          .catch(async (err) => {
-            if (err instanceof ThumbnailNotAvailableError) {
-              await generateThumbnailWhenCloudThumbnailUnavailable(
-                span,
-                account,
-                file,
-                cacheDir,
-                tmpDir,
-                tmpFileName,
-                signal,
-              );
-              return;
-            }
-            logger.warn(`Error Synchronizing Thumbnail: ${err?.message ?? err}`, span);
-            throw err;
-          });
-      }
+            return;
+          }
+          logger.warn(`Error Synchronizing Thumbnail: ${err?.message ?? err}`, span);
+          throw err;
+        });
     }
     span.end();
   } catch (errSync) {
@@ -1009,7 +999,7 @@ export async function SyncFileCacheCheckAndQueueMissingThumbnailsAndPreviews(
     );
 
     const pageSize = 20;
-    let page = 0;
+    let cursor: FileDataAccountPageCursor | null = null;
     let totalQueued = 0;
     const account = await AccountFactoryGetAccountImplementation(accountId);
 
@@ -1029,10 +1019,12 @@ export async function SyncFileCacheCheckAndQueueMissingThumbnailsAndPreviews(
         await new Promise((resolve) => setTimeout(resolve, BATCH_WAIT_POLL_MS));
       }
 
-      const { files, total } = await FileDataListForAccountPaginated(
+      // Keyset paging: the cursor drives the next page, so no COUNT and no
+      // OFFSET is issued per page.
+      const { files, nextCursor } = await FileDataListForAccountPage(
         span,
         accountId,
-        page,
+        cursor,
         pageSize,
       );
 
@@ -1058,10 +1050,10 @@ export async function SyncFileCacheCheckAndQueueMissingThumbnailsAndPreviews(
         }
       }
 
-      page++;
-      if (page * pageSize >= total) {
+      if (files.length < pageSize || !nextCursor) {
         break;
       }
+      cursor = nextCursor;
     }
 
     logger.info(

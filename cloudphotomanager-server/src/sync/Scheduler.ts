@@ -5,7 +5,6 @@ import { AccountFactoryGetAccountImplementation } from "../accounts/AccountFacto
 import { Config } from "../Config";
 import {
   FileDataDeleteNoFolder,
-  FileDataGet,
   FileDataGetCount,
   FileDataListExpiredTrash,
 } from "../files/FileData";
@@ -234,48 +233,60 @@ async function SchedulerStartSchedule() {
   }
 }
 
+// Guards against a manual run and the daily cron overlapping.
+let deepScanRunning = false;
+
 async function SchedulerRunDeepScan(context: Span) {
+  if (deepScanRunning) {
+    logger.info("Deep scan already running, skipping this run", context);
+    return;
+  }
+  deepScanRunning = true;
   const span = OTelTracer().startSpan("SchedulerRunDeepScan", context);
-  const accountDefinitions = await AccountDataList(span);
-  for (const accountDefinition of accountDefinitions) {
-    logger.info(`Deep scan for account ${accountDefinition.name}`, span);
-    try {
-      const account = await AccountFactoryGetAccountImplementation(
-        accountDefinition.id,
-      );
-
-      // Clear the on-disk cache of stale entries
-      await SyncFileCacheCleanUp(span, account);
-
-      // Queue a sync for every known folder (deep scan)
-      const folders = await FolderDataListForAccount(
-        span,
-        accountDefinition.id,
-      );
-      for (const folder of folders) {
-        SyncQueueQueueItem(
+  try {
+    const accountDefinitions = await AccountDataList(span);
+    for (const accountDefinition of accountDefinitions) {
+      logger.info(`Deep scan for account ${accountDefinition.name}`, span);
+      try {
+        const account = await AccountFactoryGetAccountImplementation(
           accountDefinition.id,
-          folder.id,
-          { folderId: folder.id },
-          "SyncInventorySyncFolder",
-          SyncQueueItemPriority.NORMAL,
+        );
+
+        // Clear the on-disk cache of stale entries
+        await SyncFileCacheCleanUp(span, account);
+
+        // Queue a sync for every known folder (deep scan)
+        const folders = await FolderDataListForAccount(
+          span,
+          accountDefinition.id,
+        );
+        for (const folder of folders) {
+          SyncQueueQueueItem(
+            accountDefinition.id,
+            folder.id,
+            { folderId: folder.id },
+            "SyncInventorySyncFolder",
+            SyncQueueItemPriority.NORMAL,
+          );
+        }
+
+        // Queue regeneration for any missing thumbnails and previews
+        await SyncFileCacheCheckAndQueueMissingThumbnailsAndPreviews(
+          span,
+          accountDefinition.id,
+        );
+      } catch (err) {
+        logger.error(
+          `Error running deep scan for account ${accountDefinition.name}`,
+          err,
+          span,
         );
       }
-
-      // Queue regeneration for any missing thumbnails and previews
-      await SyncFileCacheCheckAndQueueMissingThumbnailsAndPreviews(
-        span,
-        accountDefinition.id,
-      );
-    } catch (err) {
-      logger.error(
-        `Error running deep scan for account ${accountDefinition.name}`,
-        err,
-        span,
-      );
     }
+  } finally {
+    deepScanRunning = false;
+    span.end();
   }
-  span.end();
 }
 
 async function SchedulerUpdateStats(context: Span) {
@@ -292,17 +303,16 @@ export async function SchedulerPurgeExpiredTrash(context: Span) {
   const cutoff = new Date(
     Date.now() - config.TRASH_RETENTION_DAYS * 24 * 3600 * 1000,
   ).toISOString();
-  const expiredFileIds = await FileDataListExpiredTrash(span, cutoff);
-  for (const fileId of expiredFileIds) {
-    const file = await FileDataGet(span, fileId);
-    if (!file) continue;
+  const expiredFiles = await FileDataListExpiredTrash(span, cutoff);
+  for (const expiredFile of expiredFiles) {
+    const fileId = expiredFile.id;
     logger.info(
-      `Purging expired trash file ${file.accountId}: ${file.filename}`,
+      `Purging expired trash file ${expiredFile.accountId}: ${expiredFile.filename}`,
       span,
     );
     SyncQueueQueueItem(
-      file.accountId,
-      `fileDelete:${file.accountId}:${fileId}`,
+      expiredFile.accountId,
+      `fileDelete:${expiredFile.accountId}:${fileId}`,
       { fileId },
       "fileDelete",
       SyncQueueItemPriority.NORMAL,

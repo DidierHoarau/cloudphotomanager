@@ -1,17 +1,16 @@
 import {
-  FileDataAdd,
-  FileDataClearSyncGone,
-  FileDataDelete,
-  FileDataGet,
+  FileDataAddBatch,
+  FileDataClearSyncGoneBatch,
+  FileDataDeleteBatch,
   FileDataListByFolder,
-  FileDataRecordSyncSuccess,
-  FileDataResetPlace,
-  FileDataUpdate,
-  FileDataUpdateKeywords,
+  FileDataRecordSyncSuccessBatch,
+  FileDataResetKeywordsBatch,
+  FileDataResetPlaceBatch,
+  FileDataUpdateBatch,
 } from "../files/FileData";
 import {
-  FolderDataAdd,
-  FolderDataDeletePathRecursive,
+  FolderDataAddBatch,
+  FolderDataDeletePathRecursiveBatch,
   FolderDataGetParent,
   FolderDataListSubFolders,
   FolderDataUpdate,
@@ -36,6 +35,7 @@ export async function SyncInventorySyncFolder(
   account: Account,
   knownFolder: Folder,
   priority: SyncQueueItemPriority = SyncQueueItemPriority.NORMAL,
+  signal?: AbortSignal,
 ): Promise<void> {
   const span = OTelTracer().startSpan("SyncInventorySyncFolder");
   try {
@@ -43,13 +43,13 @@ export async function SyncInventorySyncFolder(
     logger.info(`Sync folder: ${accountId}: ${knownFolder.folderpath}`, span);
 
     // Downstream listings depend on the resolved cloud root.
-    const cloudFolder = await account.getFolder(span, knownFolder);
+    const cloudFolder = await account.getFolder(span, knownFolder, signal);
 
     // Run independent cloud listings and DB reads in parallel.
     const [cloudSubFolders, cloudSubFiles, knownSubFilesFull, knownSubFolders] =
       await Promise.all([
-        account.listFoldersInFolder(span, cloudFolder),
-        account.listFilesInFolder(span, cloudFolder),
+        account.listFoldersInFolder(span, cloudFolder, signal),
+        account.listFilesInFolder(span, cloudFolder, signal),
         FileDataListByFolder(span, accountId, knownFolder.id, true),
         FolderDataListSubFolders(span, knownFolder),
       ]);
@@ -68,10 +68,12 @@ export async function SyncInventorySyncFolder(
     let updated = false;
     let folderStructureChanged = false;
 
-    // Reconcile known vs cloud files: record deletions for files gone from
-    // the cloud, and repair stale provider item references on files that
-    // still match by id. Full known file objects are released afterwards
-    // (they hold parsed info/metadata JSON, so keep this loop tight).
+    // Reconcile known vs cloud files, accumulating writes so the DB is touched
+    // once per batch instead of once per item. Full known file objects are
+    // released afterwards (they hold parsed info/metadata JSON).
+    const filesToUpdate: File[] = [];
+    const fileIdsToClearGone: string[] = [];
+    const contentChangedFileIds: string[] = [];
     const fileIdsToDelete: string[] = [];
     for (const knownFile of knownSubFilesFull) {
       const cloudFile = cloudSubFilesById.get(knownFile.id);
@@ -86,7 +88,7 @@ export async function SyncInventorySyncFolder(
         // The item is present in the cloud listing: a false-positive gone
         // tombstone self-heals from inventory truth.
         if (knownFile.syncGone) {
-          await FileDataClearSyncGone(span, knownFile.id);
+          fileIdsToClearGone.push(knownFile.id);
         }
         continue;
       }
@@ -101,9 +103,9 @@ export async function SyncInventorySyncFolder(
       knownFile.hash = cloudFile.hash;
       knownFile.dateUpdated = cloudFile.dateUpdated;
       knownFile.dateSync = new Date();
-      await FileDataUpdate(span, knownFile);
+      filesToUpdate.push(knownFile);
       if (knownFile.syncGone) {
-        await FileDataClearSyncGone(span, knownFile.id);
+        fileIdsToClearGone.push(knownFile.id);
       }
       updated = true;
       if (contentChanged) {
@@ -112,22 +114,39 @@ export async function SyncInventorySyncFolder(
         // new content. Reset the failure counter so regeneration is not
         // blocked by the retry cap; the cache check at the end of the sync
         // re-queues the missing previews/thumbnails.
-        await SyncFileCacheRemoveFile(span, account, knownFile);
-        knownFile.keywords = null;
-        await FileDataUpdateKeywords(span, knownFile);
-        await FileDataResetPlace(span, knownFile.id);
-        await FileDataRecordSyncSuccess(span, knownFile.id);
+        await SyncFileCacheRemoveFile(span, account, { id: knownFile.id });
+        contentChangedFileIds.push(knownFile.id);
       }
     }
     knownSubFilesFull.length = 0;
 
-    // New folders: persist and queue each for its own sync. FolderDataAdd
-    // returns the stored folder: a legacy row for the same path keeps its id.
+    if (filesToUpdate.length > 0) {
+      await FileDataUpdateBatch(span, filesToUpdate);
+    }
+    if (fileIdsToClearGone.length > 0) {
+      await FileDataClearSyncGoneBatch(span, fileIdsToClearGone);
+    }
+    if (contentChangedFileIds.length > 0) {
+      await FileDataResetKeywordsBatch(span, contentChangedFileIds);
+      await FileDataResetPlaceBatch(span, contentChangedFileIds);
+      await FileDataRecordSyncSuccessBatch(span, contentChangedFileIds);
+    }
+
+    // New folders: persist in one batch and queue each stored folder for its
+    // own sync. A legacy row for the same path keeps its id.
+    const newFolders: Folder[] = [];
     for (const cloudSubFolder of cloudSubFolders) {
       if (!knownSubFolderIds.has(cloudSubFolder.id)) {
         updated = true;
         folderStructureChanged = true;
-        const storedFolder = await FolderDataAdd(span, cloudSubFolder);
+        newFolders.push(cloudSubFolder);
+      }
+    }
+    cloudSubFolders.length = 0;
+    knownSubFolderIds.clear();
+    if (newFolders.length > 0) {
+      const storedFolders = await FolderDataAddBatch(span, newFolders);
+      for (const storedFolder of storedFolders) {
         SyncQueueQueueItem(
           accountId,
           storedFolder.id,
@@ -137,46 +156,49 @@ export async function SyncInventorySyncFolder(
         );
       }
     }
-    cloudSubFolders.length = 0;
-    knownSubFolderIds.clear();
 
-    // Deleted folders: recursive DB cleanup.
+    // Deleted folders: recursive DB cleanup, one transaction for all of them.
+    const deletedFolderPaths: string[] = [];
     for (const knownSubFolder of knownSubFolders) {
       if (!cloudSubFolderIds.has(knownSubFolder.id)) {
         updated = true;
         folderStructureChanged = true;
-        await FolderDataDeletePathRecursive(
-          span,
-          accountId,
-          knownSubFolder.folderpath,
-        );
+        deletedFolderPaths.push(knownSubFolder.folderpath);
       }
     }
     knownSubFolders.length = 0;
     cloudSubFolderIds.clear();
+    if (deletedFolderPaths.length > 0) {
+      await FolderDataDeletePathRecursiveBatch(
+        span,
+        accountId,
+        deletedFolderPaths,
+      );
+    }
 
-    // New files.
+    // New files: one multi-row upsert.
+    const newFiles: File[] = [];
     for (const cloudSubFile of cloudSubFiles) {
       if (!knownSubFileIds.has(cloudSubFile.id)) {
         updated = true;
         cloudSubFile.folderId = knownFolder.id;
-        await FileDataAdd(span, cloudSubFile);
+        newFiles.push(cloudSubFile);
       }
     }
     knownSubFileIds.clear();
+    if (newFiles.length > 0) {
+      await FileDataAddBatch(span, newFiles);
+    }
 
     // Deleted files (uses precomputed ID list, not the freed File objects).
     if (fileIdsToDelete.length > 0) {
       updated = true;
       for (const id of fileIdsToDelete) {
-        // Purge the cached media before dropping the row: a deleted file must
+        // Purge the cached media before dropping the rows: a deleted file must
         // stop being served even if a signed URL is still around.
-        const knownFile = await FileDataGet(span, id);
-        if (knownFile) {
-          await SyncFileCacheRemoveFile(span, account, knownFile);
-        }
-        await FileDataDelete(span, id, accountId);
+        await SyncFileCacheRemoveFile(span, account, { id });
       }
+      await FileDataDeleteBatch(span, fileIdsToDelete, accountId);
       fileIdsToDelete.length = 0;
     }
 

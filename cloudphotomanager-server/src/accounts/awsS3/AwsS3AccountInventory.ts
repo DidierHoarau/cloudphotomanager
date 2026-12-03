@@ -24,12 +24,7 @@ export async function AwsS3AccountInventoryGetFolderByPath(
 ): Promise<Folder> {
   let isTruncated = true;
   let continuationToken;
-  folderpath = folderpath.replace(/\/$/, "");
-  const folder = new Folder(awsS3Account.getAccountDefinition().id, folderpath);
-  folder.idCloud = path.join(awsS3Account.getAccountDefinition().rootpath, folderpath).replace(/^\/+/, "");
-  folder.folderpath = toApplicationPath(awsS3Account.getAccountDefinition().rootpath, folderpath);
-  folder.dateSync = new Date();
-  folder.dateUpdated = dateEmptyFolder;
+  const folder = AwsS3AccountInventoryFolderFromPath(awsS3Account, folderpath);
   while (isTruncated) {
     const params = {
       Bucket: awsS3Account.getAccountDefinition().infoPrivate.bucket,
@@ -67,9 +62,12 @@ export async function AwsS3AccountInventoryListFoldersInFolder(
     };
 
     const response = await s3.send(new ListObjectsV2Command(params));
+    // Build each subfolder from the CommonPrefix the parent listing already
+    // returned: a per-prefix listing would re-list every child subtree.
     for (const rawChildFolder of response.CommonPrefixes || []) {
-      const subFolder = await AwsS3AccountInventoryGetFolderByPath(context, awsS3Account, s3, rawChildFolder.Prefix);
-      folders.push(subFolder);
+      folders.push(
+        AwsS3AccountInventoryFolderFromPath(awsS3Account, rawChildFolder.Prefix)
+      );
     }
     isTruncated = response.IsTruncated;
     continuationToken = response.NextContinuationToken;
@@ -112,6 +110,23 @@ export async function AwsS3AccountInventoryListFilesInFolder(
 }
 
 // Private Function
+
+// Shared derivation for a folder created from a key path or a listing
+// CommonPrefix: application path, S3 idCloud (account root + path) and the
+// informational timestamps. Mirrors what GetFolderByPath returned before the
+// per-prefix listing was removed.
+function AwsS3AccountInventoryFolderFromPath(
+  awsS3Account: AwsS3Account,
+  folderpathIn: string
+): Folder {
+  const folderpath = folderpathIn.replace(/\/$/, "");
+  const folder = new Folder(awsS3Account.getAccountDefinition().id, folderpath);
+  folder.idCloud = path.join(awsS3Account.getAccountDefinition().rootpath, folderpath).replace(/^\/+/, "");
+  folder.folderpath = toApplicationPath(awsS3Account.getAccountDefinition().rootpath, folderpath);
+  folder.dateSync = new Date();
+  folder.dateUpdated = dateEmptyFolder;
+  return folder;
+}
 
 function toAwsFolderPath(pathInput: string): string {
   if (pathInput === "/" || pathInput === "") {

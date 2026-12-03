@@ -7,7 +7,7 @@ import { Span } from "@opentelemetry/sdk-trace";
 import { SqlDbUtilsQuerySQL } from "@devopsplaybook.io/common-utils";
 import { AccountDataList } from "../accounts/AccountData";
 import { File } from "../model/File";
-import { FileDataUpdatePlace } from "../files/FileData";
+import { FileDataMarkPlaceNoneBatch, FileDataUpdatePlace } from "../files/FileData";
 import { OTelLogger, OTelTracer } from "../OTelContext";
 import { GEO_PRESENT_CONDITION } from "../analysis/SearchGeoSql";
 import { PlaceGeocoderDefault, PlaceGeocoderInstance } from "./PlaceGeocoder";
@@ -49,11 +49,31 @@ export async function PlaceBackfillRun(
       let batches = 0;
       while (!options.maxBatches || batches < options.maxBatches) {
         batches += 1;
+        // Rows whose info column is not valid JSON can never be geocoded and
+        // would make the json_extract conditions below throw. Mark them done
+        // (placeStatus 'none') so they leave the backfill set for good.
+        const malformed = await SqlDbUtilsQuerySQL(
+          span,
+          "SELECT id FROM files " +
+            " WHERE accountId = ? AND COALESCE(trashed, 0) = 0 " +
+            " AND placeStatus IS NULL AND info IS NOT NULL " +
+            " AND json_valid(info) = 0 LIMIT ? ",
+          [accountDefinition.id, batchSize],
+        );
+        if (malformed.length > 0) {
+          await FileDataMarkPlaceNoneBatch(
+            span,
+            malformed.map((row: any) => row.id),
+          );
+          result.processed += malformed.length;
+          result.none += malformed.length;
+        }
         const rows = await SqlDbUtilsQuerySQL(
           span,
           "SELECT id, info FROM files " +
             " WHERE accountId = ? AND COALESCE(trashed, 0) = 0 " +
-            " AND placeStatus IS NULL AND " +
+            " AND placeStatus IS NULL AND info IS NOT NULL " +
+            " AND json_valid(info) = 1 AND " +
             GEO_PRESENT_CONDITION +
             " LIMIT ? ",
           [accountDefinition.id, batchSize],
@@ -62,17 +82,21 @@ export async function PlaceBackfillRun(
           break;
         }
         for (const row of rows) {
-          const file = {
-            id: row.id,
-            info: row.info ? JSON.parse(row.info) : {},
-          } as File;
+          let file: File;
           try {
+            file = {
+              id: row.id,
+              info: row.info ? JSON.parse(row.info) : {},
+            } as File;
             geocoder.fillFile(file);
           } catch (err) {
             logger.warn(
               `Place geocoding failed for file ${row.id}: ${err?.message ?? err}`,
               span,
             );
+            await FileDataMarkPlaceNoneBatch(span, [row.id]);
+            result.processed += 1;
+            result.none += 1;
             continue;
           }
           await FileDataUpdatePlace(span, file);
