@@ -93,7 +93,10 @@ export default {
           // Close dialog; gallery will refresh when OPERATION_COMPLETE fires
           this.$emit("onDone", {});
         })
-        .catch(handleError);
+        .catch((err) => {
+          SyncStore().clearFilesAsPending(fileIdList);
+          handleError(err);
+        });
       this.loading = false;
     },
   },

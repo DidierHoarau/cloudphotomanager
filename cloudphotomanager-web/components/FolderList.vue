@@ -20,7 +20,11 @@
             @click="toggleFolderCollapsed(index)"
             class="folder-layout-indent"
           >
-            <span v-if="!folderFilter" v-html="folder.indentation"></span>
+            <span
+              v-if="!folderFilter"
+              class="folder-layout-indentation"
+              :style="{ width: indentWidth(folder) }"
+            ></span>
             <i v-if="folder.children === 0" class="bi bi-images"></i>
             <i v-else-if="folder.isCollapsed" class="bi bi-folder"></i>
             <i v-else class="bi bi-folder2-open"></i>
@@ -155,6 +159,12 @@ export default {
       this.$emit("onFolderSelected", { folder });
       this.selectedFolderId = folder.id;
     },
+    /** One em per folder level, derived from the path so cached trees work. */
+    indentWidth(folder) {
+      const path = folder && folder.folderpath ? folder.folderpath : "";
+      const slashes = (path.match(/\//g) || []).length;
+      return `${Math.max(0, (slashes || 1) - 1)}em`;
+    },
     toggleFolderCollapsed(index) {
       FoldersStore().toggleFolderCollapsed(index);
     },
@@ -211,6 +221,10 @@ export default {
 .source-name-indent {
   grid-column: 1;
   padding-right: var(--space-sm);
+}
+.folder-layout-indentation {
+  display: inline-block;
+  flex: none;
 }
 .folder-layout-name {
   grid-column: 2;

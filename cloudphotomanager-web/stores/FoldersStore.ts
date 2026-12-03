@@ -123,7 +123,6 @@ export const FoldersStore = defineStore("FoldersStore", {
               folderpath: "/",
               depth: 0,
               parentIndex: -1,
-              indentation: "",
               isCollapsed: PreferencesFolders.isCollapsed(
                 folder.accountId,
                 folder.id,
@@ -147,7 +146,6 @@ export const FoldersStore = defineStore("FoldersStore", {
               accountId: account.id,
               folderpath: formatFolderPath(folder.folderpath),
               childrenCount: folder.childrenCount,
-              indentation: this.getIndentation(folder.folderpath),
               isCollapsed: PreferencesFolders.isCollapsed(
                 folder.accountId,
                 folder.id,
@@ -207,13 +205,6 @@ export const FoldersStore = defineStore("FoldersStore", {
         });
     },
 
-    getIndentation(folderpath: string) {
-      let indent = "";
-      for (let i = 1; i < folderpath.split("/").length; i++) {
-        indent += "&nbsp;&nbsp;&nbsp;&nbsp;";
-      }
-      return indent;
-    },
     checkVisibility(folders: any[], accountId: string) {
       for (let i = 0; i < folders.length; i++) {
         const folder = folders[i] as any;

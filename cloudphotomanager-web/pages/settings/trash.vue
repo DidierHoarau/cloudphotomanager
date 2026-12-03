@@ -105,6 +105,7 @@ export default {
       loadingMore: false,
       observer: null,
       confirmMessage: "",
+      _requestSeq: 0,
       _onOperationComplete: null,
     };
   },
@@ -170,24 +171,30 @@ export default {
       this.fetchTrash();
     },
     async fetchTrash() {
+      const seq = ++this._requestSeq;
       this.loading = true;
       this.files = [];
       this.selectedFiles = [];
       this.currentPage = 0;
       this.hasMore = false;
+      this.loadingMore = false;
       try {
-        await this.fetchTrashPage(0);
+        await this.fetchTrashPage(0, seq);
       } catch (err) {
         handleError(err);
       } finally {
-        this.loading = false;
+        if (seq === this._requestSeq) {
+          this.loading = false;
+        }
       }
     },
-    async fetchTrashPage(page) {
+    async fetchTrashPage(page, seq) {
+      const accountId = this.currentAccountId;
       const res = await axios.get(
-        `${this.serverUrl}/accounts/${this.currentAccountId}/trash?page=${page}&pageSize=${this.pageSize}`,
+        `${this.serverUrl}/accounts/${accountId}/trash?page=${page}&pageSize=${this.pageSize}`,
         await AuthService.getAuthHeader(),
       );
+      if (seq !== this._requestSeq) return;
       if (page === 0) {
         this.retentionDays = res.data.retentionDays || 0;
       }
@@ -201,12 +208,15 @@ export default {
     async loadMore() {
       if (!this.hasMore || this.loadingMore || this.loading) return;
       this.loadingMore = true;
+      const seq = this._requestSeq;
       try {
-        await this.fetchTrashPage(this.currentPage + 1);
+        await this.fetchTrashPage(this.currentPage + 1, seq);
       } catch (err) {
         handleError(err);
       } finally {
-        this.loadingMore = false;
+        if (seq === this._requestSeq) {
+          this.loadingMore = false;
+        }
       }
     },
     removeFiles(fileIds) {
@@ -279,6 +289,7 @@ export default {
           text: "Permanent deletion queued — running in background",
         });
       } catch (err) {
+        SyncStore().clearFilesAsPending(fileIdList);
         handleError(err);
       }
     },

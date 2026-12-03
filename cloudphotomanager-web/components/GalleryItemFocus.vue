@@ -503,6 +503,8 @@ export default {
     },
   },
   async created() {
+    this._navTimers = [];
+    this._mediaLoadTimer = null;
     this.serverUrl = (await Config.get()).SERVER_URL;
 
     const slideshowOptions = PreferencesSlideshow.getOptions();
@@ -695,6 +697,16 @@ export default {
   },
   unmounted() {
     this._isUnmounted = true;
+    if (this._navTimers) {
+      for (const timer of this._navTimers) {
+        clearTimeout(timer);
+      }
+      this._navTimers = [];
+    }
+    if (this._mediaLoadTimer) {
+      clearTimeout(this._mediaLoadTimer);
+      this._mediaLoadTimer = null;
+    }
     this.pauseSlideshow();
     this._preloadedImages = [];
     if (this._gestureManager) {
@@ -755,6 +767,7 @@ export default {
           text: "Rebuild cache queued",
         });
       } catch (err) {
+        SyncStore().clearFilesAsPending([this.file.id]);
         handleError(err);
       }
     },
@@ -781,6 +794,7 @@ export default {
             : "File marked as outtake",
         });
       } catch (err) {
+        SyncStore().clearFilesAsPending([this.file.id]);
         handleError(err);
       }
     },
@@ -940,17 +954,23 @@ export default {
         ? "animate-media-in-left"
         : "animate-media-in-right";
       mediaDomElement.classList.add(outClass);
-      setTimeout(() => {
-        this.position = newPos;
-        this.loadMedia();
-        mediaDomElement.classList.remove(outClass);
-        mediaDomElement.classList.add(inClass);
-      }, 300);
-      setTimeout(() => {
-        mediaDomElement.classList.remove("animate-media-in-left");
-        mediaDomElement.classList.remove("animate-media-in-right");
-        this.navigating = false;
-      }, 700);
+      this._navTimers.push(
+        setTimeout(() => {
+          if (this._isUnmounted) return;
+          this.position = newPos;
+          this.loadMedia();
+          mediaDomElement.classList.remove(outClass);
+          mediaDomElement.classList.add(inClass);
+        }, 300),
+      );
+      this._navTimers.push(
+        setTimeout(() => {
+          if (this._isUnmounted) return;
+          mediaDomElement.classList.remove("animate-media-in-left");
+          mediaDomElement.classList.remove("animate-media-in-right");
+          this.navigating = false;
+        }, 700),
+      );
     },
     previousMedia() {
       this.navigateMedia("previous");
@@ -1211,7 +1231,12 @@ export default {
         url.searchParams.set("fileId", this.file.id);
         window.history.replaceState(window.history.state, "", url);
       }
-      setTimeout(() => {
+      if (this._mediaLoadTimer) {
+        clearTimeout(this._mediaLoadTimer);
+      }
+      this._mediaLoadTimer = setTimeout(() => {
+        this._mediaLoadTimer = null;
+        if (this._isUnmounted) return;
         this.videoDelayedLoadingDone = true;
         this.tryAutoplayVideo();
       }, 100);

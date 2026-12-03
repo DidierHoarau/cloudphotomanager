@@ -17,6 +17,8 @@ describe("AuthService", () => {
     mocks.get.mockReset();
     mocks.post.mockReset();
     mocks.removeItem.mockReset();
+    // Successful checks are memoized in-process; reset it per test.
+    AuthService.invalidateAuthCache();
     (globalThis as any).localStorage = { removeItem: mocks.removeItem };
   });
 
@@ -31,6 +33,25 @@ describe("AuthService", () => {
   it("reports unauthenticated when the API rejects", async () => {
     mocks.get.mockRejectedValue(new Error("403"));
     await expect(AuthService.isAuthenticated()).resolves.toBe(false);
+  });
+
+  it("memoizes a successful check so repeat navigations issue one GET", async () => {
+    mocks.get.mockResolvedValue({ status: 200 });
+
+    await expect(AuthService.isAuthenticated()).resolves.toBe(true);
+    await expect(AuthService.isAuthenticated()).resolves.toBe(true);
+
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cache a failed check so a re-login takes effect immediately", async () => {
+    mocks.get.mockRejectedValueOnce(new Error("403"));
+    await expect(AuthService.isAuthenticated()).resolves.toBe(false);
+
+    mocks.get.mockResolvedValueOnce({ status: 200 });
+    await expect(AuthService.isAuthenticated()).resolves.toBe(true);
+
+    expect(mocks.get).toHaveBeenCalledTimes(2);
   });
 
   it("getAuthHeader is a no-op because the cookie is sent automatically", async () => {

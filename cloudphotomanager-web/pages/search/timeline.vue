@@ -173,7 +173,8 @@ export default {
       observer: null,
       confirmMessage: "",
       bulkDownloading: false,
-      _requestEtag: "",
+      _requestSeq: 0,
+      _monthsSeq: 0,
       _onOperationComplete: null,
     };
   },
@@ -271,15 +272,20 @@ export default {
     async onAccountSelected(event) {
       if (this.currentAccountId === event.id) return;
       this.currentAccountId = event.id;
+      // Invalidate any in-flight files request for the previous account.
+      this._requestSeq++;
       await this.fetchMonths();
     },
     async fetchMonths() {
+      const seq = ++this._monthsSeq;
       this.loading = true;
+      this.loadingMore = false;
       try {
         const res = await axios.get(
           `${this.serverUrl}/accounts/${this.currentAccountId}/timeline/months`,
           await AuthService.getAuthHeader(),
         );
+        if (seq !== this._monthsSeq) return;
         this.months = res.data.months || [];
         if (this.months.length > 0) {
           const keepKey = this.currentMonthKey;
@@ -299,7 +305,9 @@ export default {
       } catch (err) {
         handleError(err);
       } finally {
-        this.loading = false;
+        if (seq === this._monthsSeq) {
+          this.loading = false;
+        }
       }
     },
     selectMonth(m) {
@@ -322,19 +330,22 @@ export default {
       }
     },
     async fetchFiles() {
-      const requestEtag = new Date().toISOString();
-      this._requestEtag = requestEtag;
+      const seq = ++this._requestSeq;
       this.loading = true;
+      this.loadingMore = false;
       this.selectedFiles = [];
       this.displayFullScreen = false;
       this.slideshowMode = false;
       this.viewerFiles = [];
+      const accountId = this.currentAccountId;
+      const year = this.currentYear;
+      const month = this.currentMonth;
       try {
         const res = await axios.get(
-          `${this.serverUrl}/accounts/${this.currentAccountId}/timeline?year=${this.currentYear}&month=${this.currentMonth}&page=0&pageSize=${this.pageSize}`,
+          `${this.serverUrl}/accounts/${accountId}/timeline?year=${year}&month=${month}&page=0&pageSize=${this.pageSize}`,
           await AuthService.getAuthHeader(),
         );
-        if (this._requestEtag !== requestEtag) return;
+        if (seq !== this._requestSeq) return;
         this.files = res.data.files || [];
         this.currentPage = 0;
         this.hasMore =
@@ -342,21 +353,25 @@ export default {
       } catch (err) {
         handleError(err);
       } finally {
-        if (this._requestEtag === requestEtag) {
-          this._requestEtag = "";
+        if (seq === this._requestSeq) {
           this.loading = false;
         }
       }
     },
     async loadMoreFiles() {
       if (!this.hasMore || this.loadingMore || this.loading) return;
+      const seq = ++this._requestSeq;
       this.loadingMore = true;
+      const accountId = this.currentAccountId;
+      const year = this.currentYear;
+      const month = this.currentMonth;
       const nextPage = this.currentPage + 1;
       try {
         const res = await axios.get(
-          `${this.serverUrl}/accounts/${this.currentAccountId}/timeline?year=${this.currentYear}&month=${this.currentMonth}&page=${nextPage}&pageSize=${this.pageSize}`,
+          `${this.serverUrl}/accounts/${accountId}/timeline?year=${year}&month=${month}&page=${nextPage}&pageSize=${this.pageSize}`,
           await AuthService.getAuthHeader(),
         );
+        if (seq !== this._requestSeq) return;
         this.files = [...this.files, ...(res.data.files || [])];
         this.currentPage = nextPage;
         this.hasMore =
@@ -364,7 +379,9 @@ export default {
       } catch (err) {
         handleError(err);
       } finally {
-        this.loadingMore = false;
+        if (seq === this._requestSeq) {
+          this.loadingMore = false;
+        }
       }
     },
     onFileSelected(file) {
@@ -432,6 +449,7 @@ export default {
         );
         EventBus.emit(EventTypes.ALERT_MESSAGE, { text: "Moved to Trash" });
       } catch (err) {
+        SyncStore().clearFilesAsPending(fileIdList);
         handleError(err);
       }
     },

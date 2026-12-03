@@ -1,3 +1,4 @@
+import { defineStore, acceptHMRUpdate } from "pinia";
 import { AuthService } from "~~/services/AuthService";
 import Config from "~~/services/Config";
 import { buildSyncWebSocketUrl } from "~~/services/WebSocketUrl";
@@ -10,6 +11,13 @@ import axios from "axios";
 // only in memory: it intentionally does not survive a page reload, unlike the
 // persistent failures which the server keeps for 24 h.
 const MAX_RECENT_OPERATIONS = 10;
+
+// Pending ids (files that show a greyed "processing" state while the server
+// works on them) must not live forever: a dropped WebSocket message or a
+// failed POST/401 would otherwise leave them greyed and grow the list
+// unbounded. Ids expire after this TTL; a sweep prunes them periodically.
+const PENDING_TTL_MS = 60_000;
+const PENDING_SWEEP_MS = 5_000;
 
 export interface RecentSyncOperation {
   operationName: string;
@@ -42,6 +50,8 @@ export const SyncStore = defineStore("SyncStore", {
     _ws: null as WebSocket | null,
     _reconnectTimeout: null as ReturnType<typeof setTimeout> | null,
     _reconnectDelay: 1000,
+    _pendingAt: {} as Record<string, number>,
+    _pendingSweep: null as ReturnType<typeof setInterval> | null,
   }),
 
   getters: {
@@ -65,6 +75,9 @@ export const SyncStore = defineStore("SyncStore", {
     },
 
     async _connectWebSocket() {
+      if (!this.monitoring) {
+        return;
+      }
       const config = await Config.get();
       // Authentication happens through the httpOnly session cookie, which
       // the browser sends automatically with the same-origin WS handshake.
@@ -82,6 +95,9 @@ export const SyncStore = defineStore("SyncStore", {
       ws.onopen = () => {
         this.wsConnected = true;
         this._reconnectDelay = 1000;
+        // Ids marked pending while disconnected will never receive their
+        // operation_complete: drop them so the UI stops greying them out.
+        this._clearPending();
       };
 
       ws.onmessage = (event) => {
@@ -113,9 +129,16 @@ export const SyncStore = defineStore("SyncStore", {
           } else if (msg.type === "operation_complete") {
             const completedIds = msg.fileIds || [];
             if (completedIds.length > 0) {
+              const completedSet = new Set(completedIds);
               this.pendingFileIds = this.pendingFileIds.filter(
-                (id) => !completedIds.includes(id),
+                (id) => !completedSet.has(id),
               );
+              for (const id of completedIds) {
+                delete this._pendingAt[id];
+              }
+              if (this.pendingFileIds.length === 0) {
+                this._stopPendingSweep();
+              }
             }
             EventBus.emit(EventTypes.OPERATION_COMPLETE, {
               operationName: msg.operationName,
@@ -147,14 +170,39 @@ export const SyncStore = defineStore("SyncStore", {
         this.wsConnected = false;
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         this.wsConnected = false;
         this._ws = null;
+        // 1008 (policy violation) is how the sync server rejects an
+        // unauthorized handshake or a revoked session: reconnecting would
+        // loop forever against a 401, so stop monitoring instead.
+        if (event?.code === 1008) {
+          this.monitoring = false;
+          return;
+        }
         this._scheduleReconnect();
       };
     },
 
+    disconnect() {
+      this.monitoring = false;
+      if (this._reconnectTimeout) {
+        clearTimeout(this._reconnectTimeout);
+        this._reconnectTimeout = null;
+      }
+      if (this._ws) {
+        this._ws.onclose = null;
+        this._ws.close();
+        this._ws = null;
+      }
+      this.wsConnected = false;
+      this._clearPending();
+    },
+
     _scheduleReconnect() {
+      if (!this.monitoring) {
+        return;
+      }
       if (this._reconnectTimeout) {
         clearTimeout(this._reconnectTimeout);
       }
@@ -170,11 +218,81 @@ export const SyncStore = defineStore("SyncStore", {
       this.countTotal++;
     },
 
+    _ensurePendingSweep() {
+      if (this._pendingSweep) {
+        return;
+      }
+      this._pendingSweep = setInterval(
+        () => this._pruneExpiredPending(),
+        PENDING_SWEEP_MS,
+      );
+    },
+
+    _stopPendingSweep() {
+      if (this._pendingSweep) {
+        clearInterval(this._pendingSweep);
+        this._pendingSweep = null;
+      }
+    },
+
+    /** Drop pending ids older than the TTL; stop the sweep when none remain. */
+    _pruneExpiredPending(now = Date.now()) {
+      if (this.pendingFileIds.length === 0) {
+        this._stopPendingSweep();
+        return;
+      }
+      const expired = this.pendingFileIds.filter((id) => {
+        const at = this._pendingAt[id];
+        return at === undefined || now - at >= PENDING_TTL_MS;
+      });
+      if (expired.length === 0) {
+        return;
+      }
+      const expiredSet = new Set(expired);
+      this.pendingFileIds = this.pendingFileIds.filter(
+        (id) => !expiredSet.has(id),
+      );
+      for (const id of expired) {
+        delete this._pendingAt[id];
+      }
+      if (this.pendingFileIds.length === 0) {
+        this._stopPendingSweep();
+      }
+    },
+
+    _clearPending() {
+      this.pendingFileIds = [];
+      this._pendingAt = {};
+      this._stopPendingSweep();
+    },
+
     markFilesAsPending(fileIds: string[]) {
+      this._pruneExpiredPending();
       for (const id of fileIds) {
         if (!this.pendingFileIds.includes(id)) {
           this.pendingFileIds.push(id);
         }
+        this._pendingAt[id] = Date.now();
+      }
+      if (this.pendingFileIds.length > 0) {
+        this._ensurePendingSweep();
+      }
+    },
+
+    /** Drop pending ids whose operation failed (POST error / 401) or was lost. */
+    clearFilesAsPending(fileIds: string[]) {
+      if (!fileIds || fileIds.length === 0) {
+        return;
+      }
+      const remove = new Set(fileIds);
+      this.pendingFileIds = this.pendingFileIds.filter(
+        (id) => !remove.has(id),
+      );
+      for (const id of fileIds) {
+        delete this._pendingAt[id];
+      }
+      if (this.pendingFileIds.length === 0) {
+        this._stopPendingSweep();
       }
     },
 

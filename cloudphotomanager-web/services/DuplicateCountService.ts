@@ -5,6 +5,10 @@ import { AuthService } from "./AuthService";
 
 const DEBOUNCE_MS = 300;
 const MAX_BATCH_IDS = 150;
+// Hard cap on cached counts per account — browsing large libraries must not
+// grow the Map without bound. Map preserves insertion order, so the oldest
+// entries are evicted first.
+const MAX_CACHE_ENTRIES = 10_000;
 
 type PendingResolver = (counts: Record<string, number>) => void;
 
@@ -74,6 +78,12 @@ async function flushQueue(accountId: string): Promise<void> {
           state.cache.set(id, 1);
         }
       }
+    }
+    // Bound growth: drop the oldest (insertion-order) keys beyond the cap.
+    while (state.cache.size > MAX_CACHE_ENTRIES) {
+      const oldest = state.cache.keys().next().value;
+      if (oldest === undefined) break;
+      state.cache.delete(oldest);
     }
   } catch (err) {
     // On failure, resolve with whatever we gathered so UI does not hang.
