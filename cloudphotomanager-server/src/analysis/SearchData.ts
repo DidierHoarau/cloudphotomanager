@@ -1,7 +1,8 @@
 import { Span } from "@opentelemetry/sdk-trace";
-import * as _ from "lodash";
 import { SqlDbUtilsQuerySQL } from "@devopsplaybook.io/common-utils";
+import { SearchListingCacheGet } from "../utils-std-ts/SearchListingCache";
 import { File } from "../model/File";
+import { Folder } from "../model/Folder";
 import { AnalysisDuplicate } from "../model/AnalysisDuplicate";
 import {
   FILE_MEDIA_TYPE_EXTENSIONS,
@@ -201,10 +202,19 @@ async function BuildSearchConditions(
   }
   // Free-text tokens match the keywords (filename + classification labels)
   // and the place columns, so "Brittany 2024" also finds place names.
+  // Tokens of 3+ characters without LIKE wildcards go through the FTS5 index
+  // (init-0018); shorter or wildcard-bearing tokens keep the original
+  // leading-wildcard LIKE so the result set stays equivalent.
   if (filters.keywords) {
+    const ftsTokens: string[] = [];
     for (const keyword of String(filters.keywords).split(" ")) {
       const token = keyword.trim();
-      if (token) {
+      if (!token) {
+        continue;
+      }
+      if ([...token].length >= 3 && !/[%_]/.test(token)) {
+        ftsTokens.push(token);
+      } else {
         sql +=
           " AND (keywords LIKE ? OR placeCity LIKE ? OR placeRegion LIKE ? " +
           " OR placeCountry LIKE ? OR placeCountryCode LIKE ?) ";
@@ -216,6 +226,14 @@ async function BuildSearchConditions(
           `%${token}%`,
         );
       }
+    }
+    if (ftsTokens.length > 0) {
+      const matchQuery = ftsTokens
+        .map((token) => `"${token.replace(/"/g, '""')}"`)
+        .join(" AND ");
+      sql +=
+        " AND rowid IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?) ";
+      params.push(matchQuery);
     }
   }
   // Exact place facet from the server-provided place list.
@@ -280,6 +298,7 @@ export async function SearchDataListAccountDuplicates(
   const analysis: AnalysisDuplicate[] = [];
   let currentAnalysisDuplicate: AnalysisDuplicate = null;
   const knownFolders = await FolderDataListForAccount(span, accountId);
+  const folderById = new Map(knownFolders.map((folder) => [folder.id, folder]));
   for (const fileRaw of rawData) {
     const file = fromRaw(fileRaw);
     if (
@@ -296,7 +315,7 @@ export async function SearchDataListAccountDuplicates(
     }
     currentAnalysisDuplicate.files.push(file);
     currentAnalysisDuplicate.folders.push(
-      _.find(knownFolders, { id: file.folderId }),
+      folderById.get(file.folderId) as Folder,
     );
   }
   span.end();
@@ -372,6 +391,12 @@ export interface SearchLabel {
   count: number;
 }
 
+function listingScopeKey(permittedFolderIds: string[] | null): string {
+  return permittedFolderIds === null
+    ? "*"
+    : JSON.stringify([...permittedFolderIds].sort());
+}
+
 // Browses the classification labels already stored in the files.keywords
 // column ("lowercase(filename) + space-separated labels"). The filename
 // tokens are excluded so only real classification labels are listed.
@@ -381,49 +406,56 @@ export async function SearchDataListAccountLabels(
   permittedFolderIds: string[] | null = null,
 ): Promise<SearchLabel[]> {
   const span = OTelTracer().startSpan("SearchDataListAccountLabels", context);
-  const folderFilterSql =
-    permittedFolderIds === null
-      ? ""
-      : " AND folderId IN (SELECT value FROM json_each(?)) ";
-  const params: any[] = [accountId];
-  if (permittedFolderIds !== null) {
-    params.push(JSON.stringify(permittedFolderIds));
-  }
-  const rawData = await SqlDbUtilsQuerySQL(
-    span,
-    "SELECT filename, keywords FROM files " +
-      " WHERE accountId = ? AND COALESCE(trashed, 0) = 0 " +
-      folderFilterSql +
-      " AND keywords IS NOT NULL AND keywords != '' ",
-    params,
+  // Tokenizing the whole library is expensive: cache the result per account
+  // and permission scope, invalidated on write (see SearchListingCache).
+  const labels = await SearchListingCacheGet<SearchLabel[]>(
+    `${accountId}|labels|${listingScopeKey(permittedFolderIds)}`,
+    async () => {
+      const folderFilterSql =
+        permittedFolderIds === null
+          ? ""
+          : " AND folderId IN (SELECT value FROM json_each(?)) ";
+      const params: any[] = [accountId];
+      if (permittedFolderIds !== null) {
+        params.push(JSON.stringify(permittedFolderIds));
+      }
+      const rawData = await SqlDbUtilsQuerySQL(
+        span,
+        "SELECT filename, keywords FROM files " +
+          " WHERE accountId = ? AND COALESCE(trashed, 0) = 0 " +
+          folderFilterSql +
+          " AND keywords IS NOT NULL AND keywords != '' ",
+        params,
+      );
+      const labelCounts = new Map<string, number>();
+      for (const row of rawData) {
+        const filenameTokens = new Set(
+          String(row.filename).toLowerCase().split(/\s+/).filter(Boolean),
+        );
+        const tokens = String(row.keywords)
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean);
+        const fileLabels = new Set<string>();
+        for (const token of tokens) {
+          if (token.length < 3 || /^\d+$/.test(token)) {
+            continue;
+          }
+          if (filenameTokens.has(token)) {
+            continue;
+          }
+          fileLabels.add(token);
+        }
+        for (const label of fileLabels) {
+          labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+        }
+      }
+      return [...labelCounts.entries()]
+        .map(([label, count]) => ({ label, count }))
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+        .slice(0, SEARCH_LABELS_MAX);
+    },
   );
-  const labelCounts = new Map<string, number>();
-  for (const row of rawData) {
-    const filenameTokens = new Set(
-      String(row.filename).toLowerCase().split(/\s+/).filter(Boolean),
-    );
-    const tokens = String(row.keywords)
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-    const fileLabels = new Set<string>();
-    for (const token of tokens) {
-      if (token.length < 3 || /^\d+$/.test(token)) {
-        continue;
-      }
-      if (filenameTokens.has(token)) {
-        continue;
-      }
-      fileLabels.add(token);
-    }
-    for (const label of fileLabels) {
-      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
-    }
-  }
-  const labels: SearchLabel[] = [...labelCounts.entries()]
-    .map(([label, count]) => ({ label, count }))
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-    .slice(0, SEARCH_LABELS_MAX);
   span.end();
   return labels;
 }
@@ -445,40 +477,47 @@ export async function SearchDataListAccountPlaces(
   permittedFolderIds: string[] | null = null,
 ): Promise<SearchPlace[]> {
   const span = OTelTracer().startSpan("SearchDataListAccountPlaces", context);
-  const folderFilterSql =
-    permittedFolderIds === null
-      ? ""
-      : " AND folderId IN (SELECT value FROM json_each(?)) ";
-  const params: any[] = [accountId];
-  if (permittedFolderIds !== null) {
-    params.push(JSON.stringify(permittedFolderIds));
-  }
-  params.push(SEARCH_PLACES_MAX);
-  const rawData = await SqlDbUtilsQuerySQL(
-    span,
-    "SELECT placeCountry AS country, placeCountryCode AS countryCode, " +
-      " placeRegion AS region, placeCity AS city, COUNT(*) AS count " +
-      " FROM files " +
-      " WHERE accountId = ? AND COALESCE(trashed, 0) = 0 " +
-      folderFilterSql +
-      " AND placeStatus = 'ok' AND placeCity IS NOT NULL AND placeCity != '' " +
-      " GROUP BY placeCountry, placeCountryCode, placeRegion, placeCity " +
-      " ORDER BY count DESC, placeCountry, placeRegion, placeCity " +
-      " LIMIT ? ",
-    params,
+  // The GROUP BY over the whole library is cached per account and permission
+  // scope, invalidated on write (see SearchListingCache).
+  const places = await SearchListingCacheGet<SearchPlace[]>(
+    `${accountId}|places|${listingScopeKey(permittedFolderIds)}`,
+    async () => {
+      const folderFilterSql =
+        permittedFolderIds === null
+          ? ""
+          : " AND folderId IN (SELECT value FROM json_each(?)) ";
+      const params: any[] = [accountId];
+      if (permittedFolderIds !== null) {
+        params.push(JSON.stringify(permittedFolderIds));
+      }
+      params.push(SEARCH_PLACES_MAX);
+      const rawData = await SqlDbUtilsQuerySQL(
+        span,
+        "SELECT placeCountry AS country, placeCountryCode AS countryCode, " +
+          " placeRegion AS region, placeCity AS city, COUNT(*) AS count " +
+          " FROM files " +
+          " WHERE accountId = ? AND COALESCE(trashed, 0) = 0 " +
+          folderFilterSql +
+          " AND placeStatus = 'ok' AND placeCity IS NOT NULL AND placeCity != '' " +
+          " GROUP BY placeCountry, placeCountryCode, placeRegion, placeCity " +
+          " ORDER BY count DESC, placeCountry, placeRegion, placeCity " +
+          " LIMIT ? ",
+        params,
+      );
+      return rawData.map((row: any) => ({
+        country: row.country ?? null,
+        countryCode: row.countryCode ?? null,
+        region: row.region ?? null,
+        city: row.city ?? null,
+        label: PlaceLabel({
+          country: row.country,
+          region: row.region,
+          city: row.city,
+        }),
+        count: Number(row.count),
+      }));
+    },
   );
-  const places: SearchPlace[] = rawData.map((row: any) => ({
-    country: row.country ?? null,
-    countryCode: row.countryCode ?? null,
-    region: row.region ?? null,
-    city: row.city ?? null,
-    label: PlaceLabel({
-      country: row.country,
-      region: row.region,
-      city: row.city,
-    }),
-    count: Number(row.count),
-  }));
   span.end();
   return places;
 }

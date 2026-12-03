@@ -11,6 +11,7 @@ import debounce from "lodash/debounce";
 import { OTelTracer } from "../OTelContext";
 import { UtilsMd5 } from "../Utils";
 import { SqlFolderSubtreePattern } from "../utils-std-ts/SqlLike";
+import { SearchListingCacheInvalidate } from "../utils-std-ts/SearchListingCache";
 
 let cacheAccountsFolders: any = {};
 let cacheAccountsFoldersCounts: any = {};
@@ -789,6 +790,10 @@ export function FolderDataCacheCountsMarkDirty(accountId: string): void {
   if (!accountId) {
     return;
   }
+  // Every row-set mutation path already reports here, so this also covers
+  // the search label/place listings (which depend on folder, trash and row
+  // membership).
+  SearchListingCacheInvalidate();
   dirtyCountAccounts.add(accountId);
   FolderDataCacheCountsDebounced();
 }
