@@ -163,7 +163,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(18);
+    expect(dbVersion()).toBe(19);
     expect(existingIndexes().sort()).toEqual([...NEW_INDEXES].sort());
     const ftsTables = SqlDbUtilsQuerySQL(
       undefined,
@@ -599,7 +599,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(18);
+    expect(dbVersion()).toBe(19);
 
     SqlDbUtilsExecSQL(
       undefined,
@@ -620,7 +620,7 @@ describe("SQL migrations", () => {
     );
     closeCurrentDb();
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(18);
+    expect(dbVersion()).toBe(19);
 
     const rows = SqlDbUtilsQuerySQL(
       undefined,
@@ -644,7 +644,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(18);
+    expect(dbVersion()).toBe(19);
 
     const tables = SqlDbUtilsQuerySQL(
       undefined,
@@ -655,10 +655,12 @@ describe("SQL migrations", () => {
     const indexes = SqlDbUtilsQuerySQL(
       undefined,
       "SELECT name FROM sqlite_master WHERE type='index' AND name IN " +
-        "('users_login_codes_code_hash', 'users_login_codes_status_expires') ORDER BY name",
+        "('users_login_codes_code_hash', 'users_login_codes_status_expires', " +
+        "'users_login_codes_previous_code_hash') ORDER BY name",
     ).map((row) => row.name);
     expect(indexes).toEqual([
       "users_login_codes_code_hash",
+      "users_login_codes_previous_code_hash",
       "users_login_codes_status_expires",
     ]);
 
@@ -667,6 +669,55 @@ describe("SQL migrations", () => {
       "utf8",
     );
     expect(migration).toContain(LOGIN_CODES_DDL_SQLITE);
+  });
+
+  it("init-0019 adds the rotation-grace index to a database that predates it", async () => {
+    // Simulate a deployment recorded at 0018 whose login-code table was built by
+    // the previous DDL, i.e. without the previousCodeHash index.
+    const files = (await fs.readdir(realSqlDir)).filter((name) => {
+      const match = /^init-(\d+)\.sql$/.exec(name);
+      return match !== null && Number(match[1]) < 19;
+    });
+    for (const name of files.sort()) {
+      await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
+    }
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(18);
+    SqlDbUtilsExecSQL(
+      undefined,
+      'DROP INDEX IF EXISTS "users_login_codes_previous_code_hash"',
+    );
+    expect(
+      SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='users_login_codes_previous_code_hash'",
+      ),
+    ).toEqual([]);
+
+    closeCurrentDb();
+    await fs.copy(
+      path.join(realSqlDir, "init-0019.sql"),
+      path.join(sqlDir, "init-0019.sql"),
+    );
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(19);
+    expect(
+      SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='users_login_codes_previous_code_hash'",
+      ).map((row) => row.name),
+    ).toEqual(["users_login_codes_previous_code_hash"]);
+    // Additive: the indexes the previous DDL created are untouched.
+    expect(
+      SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT name FROM sqlite_master WHERE type='index' AND name IN " +
+          "('users_login_codes_code_hash', 'users_login_codes_status_expires') ORDER BY name",
+      ).map((row) => row.name),
+    ).toEqual([
+      "users_login_codes_code_hash",
+      "users_login_codes_status_expires",
+    ]);
   });
 
   it("init-0018 builds the FTS index over existing rows and keeps it in sync", async () => {
