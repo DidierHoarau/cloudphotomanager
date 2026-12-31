@@ -163,7 +163,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(19);
+    expect(dbVersion()).toBe(20);
     expect(existingIndexes().sort()).toEqual([...NEW_INDEXES].sort());
     const ftsTables = SqlDbUtilsQuerySQL(
       undefined,
@@ -599,7 +599,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(19);
+    expect(dbVersion()).toBe(20);
 
     SqlDbUtilsExecSQL(
       undefined,
@@ -620,7 +620,7 @@ describe("SQL migrations", () => {
     );
     closeCurrentDb();
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(19);
+    expect(dbVersion()).toBe(20);
 
     const rows = SqlDbUtilsQuerySQL(
       undefined,
@@ -644,7 +644,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(19);
+    expect(dbVersion()).toBe(20);
 
     const tables = SqlDbUtilsQuerySQL(
       undefined,
@@ -656,10 +656,11 @@ describe("SQL migrations", () => {
       undefined,
       "SELECT name FROM sqlite_master WHERE type='index' AND name IN " +
         "('users_login_codes_code_hash', 'users_login_codes_status_expires', " +
-        "'users_login_codes_previous_code_hash') ORDER BY name",
+        "'users_login_codes_previous_code_hash', 'users_login_codes_created_at') ORDER BY name",
     ).map((row) => row.name);
     expect(indexes).toEqual([
       "users_login_codes_code_hash",
+      "users_login_codes_created_at",
       "users_login_codes_previous_code_hash",
       "users_login_codes_status_expires",
     ]);
@@ -716,6 +717,57 @@ describe("SQL migrations", () => {
       ).map((row) => row.name),
     ).toEqual([
       "users_login_codes_code_hash",
+      "users_login_codes_status_expires",
+    ]);
+  });
+
+  it("init-0020 adds the cleanup index to a database that predates it", async () => {
+    // Simulate a deployment recorded at 0019 whose login-code table was built by
+    // the 2.18.x DDL, i.e. without the createdAt index.
+    const files = (await fs.readdir(realSqlDir)).filter((name) => {
+      const match = /^init-(\d+)\.sql$/.exec(name);
+      return match !== null && Number(match[1]) < 20;
+    });
+    for (const name of files.sort()) {
+      await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
+    }
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(19);
+    SqlDbUtilsExecSQL(
+      undefined,
+      'DROP INDEX IF EXISTS "users_login_codes_created_at"',
+    );
+    expect(
+      SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='users_login_codes_created_at'",
+      ),
+    ).toEqual([]);
+
+    closeCurrentDb();
+    await fs.copy(
+      path.join(realSqlDir, "init-0020.sql"),
+      path.join(sqlDir, "init-0020.sql"),
+    );
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(20);
+    expect(
+      SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='users_login_codes_created_at'",
+      ).map((row) => row.name),
+    ).toEqual(["users_login_codes_created_at"]);
+    // Additive: the indexes the previous DDL created are untouched.
+    expect(
+      SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT name FROM sqlite_master WHERE type='index' AND name IN " +
+          "('users_login_codes_code_hash', 'users_login_codes_status_expires', " +
+          "'users_login_codes_previous_code_hash') ORDER BY name",
+      ).map((row) => row.name),
+    ).toEqual([
+      "users_login_codes_code_hash",
+      "users_login_codes_previous_code_hash",
       "users_login_codes_status_expires",
     ]);
   });

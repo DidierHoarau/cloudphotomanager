@@ -30,10 +30,15 @@ custom `users/Auth.ts` signs `exp = now + JWT_VALIDITY_DURATION`, slides the
 httpOnly cookie server-side at half-life and never enforces the inherited
 `JWT_SESSION_MAX_DURATION` field. Keep the deviation in sync with the
 [session policy](https://github.com/devopsplaybook-io/common-utils/blob/main/docs/auth-session-policy.md)
-and the literal assertions in `Config.spec.ts`. common-utils is on `^2.18.1`
+and the literal assertions in `Config.spec.ts`. common-utils is on `^2.25.0`
 for the cross-device login-code toolkit (`LoginCodesRoutes`,
 `createLoginCodesStoreCommonUtils`, the `LOGIN_CODE_*` config fields); the
-session deviation above is still intentional and unchanged.
+session deviation above is still intentional and unchanged. From 2.20.0 the
+`LOGIN_CODE_GRACE_SECONDS` default is 30 (was 60) and the effective grace is
+clamped to `min(grace, rotationSeconds)`, so `LoginCodesBuildSettings` reports
+`graceSeconds: 30` for this app's 30-second rotation. From 2.25.0 the library's
+DB spans follow `DB_TELEMETRY_MODE` (default `parented`): a DB call with no
+parent span is no longer traced unless it is slow or fails.
 
 `COOKIE_SECURE` (`auto`/`true`/`false`) controls the `Secure` attribute and the
 `__Host-token` cookie name; the server reads and clears both `__Host-token` and
