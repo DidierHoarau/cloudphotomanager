@@ -16,24 +16,24 @@
   "devDependencies": {
     "@types/lodash": "^4.17.28",
     "@vite-pwa/nuxt": "^2.0.5",
-    "@vitejs/plugin-vue": "^6.1.1",
+    "@vitejs/plugin-vue": "^6.1.2",
     "@vue/test-utils": "^2.6.0",
     "fake-indexeddb": "^6.2.9",
     "jsdom": "^31.3.0",
     "nuxt": "^4.7.1",
-    "oxlint": "^1.98.0",
+    "oxlint": "^1.100.0",
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@devopsplaybook.io/common-web": "^0.19.2",
+    "@devopsplaybook.io/common-web": "^0.23.2",
     "@picocss/pico": "^2.1.1",
-    "@pinia/nuxt": "^1.0.3",
-    "axios": "^1.22.0",
+    "@pinia/nuxt": "^1.0.4",
+    "axios": "^1.23.0",
     "bootstrap-icons": "^1.13.2",
     "hammerjs": "^2.0.10",
     "leaflet": "^1.9.4",
     "lodash": "^4.18.1",
     "mitt": "^3.0.1",
-    "pinia": "^4.1.0"
+    "pinia": "^4.1.1"
   }
 }
