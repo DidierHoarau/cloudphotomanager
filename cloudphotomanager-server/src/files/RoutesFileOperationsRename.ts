@@ -5,6 +5,7 @@ import { SyncQueueItemPriority } from "../model/SyncQueueItemPriority";
 import { AuthGetUserSession, AuthIsAdmin } from "../users/Auth";
 import { FileDataGet } from "./FileData";
 import { FileNameValidate } from "./PathValidation";
+import { BatchFileIdNamesValidate } from "./BatchValidation";
 
 export class RoutesFileOperationsRename {
   //
@@ -25,28 +26,21 @@ export class RoutesFileOperationsRename {
         return res.status(403).send({ error: "Access Denied" });
       }
 
-      if (!req.body.fileIdNames || req.body.fileIdNames.length === 0) {
-        return res
-          .status(400)
-          .send({ error: "Missing parameter: fileIdNames" });
+      const validation = BatchFileIdNamesValidate(req.body?.fileIdNames);
+      if ("error" in validation) {
+        return res.status(400).send({ error: validation.error });
       }
 
       const accountId = req.params.accountId;
-      for (const fileIdName of req.body.fileIdNames) {
-        if (
-          !fileIdName ||
-          typeof fileIdName.id !== "string" ||
-          fileIdName.id.length === 0
-        ) {
-          return res.status(400).send({ error: "Missing parameter: id" });
-        }
+      const fileIdNames = validation.fileIdNames;
+      for (const fileIdName of fileIdNames) {
         const filenameError = FileNameValidate(fileIdName.filename);
         if (filenameError) {
           return res.status(400).send({ error: filenameError });
         }
       }
 
-      for (const fileIdName of req.body.fileIdNames) {
+      for (const fileIdName of fileIdNames) {
         const file = await FileDataGet(span, fileIdName.id);
         if (!file) {
           return res.status(404).send({ error: "File not found" });
@@ -56,7 +50,7 @@ export class RoutesFileOperationsRename {
         }
       }
 
-      for (const fileIdName of req.body.fileIdNames) {
+      for (const fileIdName of fileIdNames) {
         SyncQueueQueueItem(
           accountId,
           `fileRename:${accountId}:${fileIdName.id}`,

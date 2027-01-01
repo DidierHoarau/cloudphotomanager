@@ -110,7 +110,7 @@ export async function AuthGetUserSession(req: any): Promise<UserSession> {
   try {
     info = jwt.verify(token, config.JWT_KEY) as jwt.JwtPayload;
   } catch (err) {
-    logger.error("Error Getting User Session", err);
+    logger.debug("Invalid or expired session token", err);
     return userSession;
   }
   if (!info.userId) {

@@ -1,7 +1,10 @@
 import {
+  LoginThrottleCheck,
+  LoginThrottleFail,
   LoginThrottleHit,
   LoginThrottleReset,
   LoginThrottleSize,
+  LoginThrottleSuccess,
 } from "./LoginThrottle";
 
 describe("LoginThrottle", () => {
@@ -83,5 +86,63 @@ describe("LoginThrottle", () => {
     jest.setSystemTime(new Date("2026-01-01T00:01:01Z"));
     LoginThrottleHit("login:prune:fresh", 3);
     expect(LoginThrottleSize()).toBe(1);
+  });
+
+  it("only counts failures and clears the window on success", () => {
+    const key = "login:ip:success";
+    // Check never records an attempt: repeated checks stay allowed.
+    expect(LoginThrottleCheck(key, 3).allowed).toBe(true);
+    expect(LoginThrottleCheck(key, 3).allowed).toBe(true);
+
+    // Failures below the limit are allowed.
+    expect(LoginThrottleFail(key, 3).allowed).toBe(true);
+    expect(LoginThrottleFail(key, 3).allowed).toBe(true);
+    expect(LoginThrottleCheck(key, 3)).toEqual({
+      allowed: true,
+      retryAfterSeconds: 0,
+    });
+
+    LoginThrottleSuccess(key);
+    expect(LoginThrottleCheck(key, 3).allowed).toBe(true);
+
+    // After a success the count starts from zero again: a full set of
+    // failures is allowed before the limit is reached.
+    for (let i = 0; i < 3; i++) {
+      expect(LoginThrottleFail(key, 3).allowed).toBe(true);
+    }
+    expect(LoginThrottleFail(key, 3).allowed).toBe(false);
+  });
+
+  it("allows a check below the limit and blocks with backoff once the limit is reached", () => {
+    const key = "login:ip:at-limit";
+    expect(LoginThrottleFail(key, 3).allowed).toBe(true);
+    expect(LoginThrottleFail(key, 3).allowed).toBe(true);
+
+    // Below the limit: checks are allowed and do not increment the count.
+    expect(LoginThrottleCheck(key, 3)).toEqual({
+      allowed: true,
+      retryAfterSeconds: 0,
+    });
+    expect(LoginThrottleCheck(key, 3)).toEqual({
+      allowed: true,
+      retryAfterSeconds: 0,
+    });
+
+    // Reaching the limit with failures is still allowed; the next attempt
+    // is the one that gets blocked.
+    expect(LoginThrottleFail(key, 3).allowed).toBe(true);
+
+    // At the limit, checks block and extend the backoff without incrementing
+    // the failure count.
+    const blocked = LoginThrottleCheck(key, 3);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSeconds).toBe(120);
+
+    const blockedAgain = LoginThrottleCheck(key, 3);
+    expect(blockedAgain.allowed).toBe(false);
+    expect(blockedAgain.retryAfterSeconds).toBe(240);
+
+    // The count stayed at the limit, so a failure now exceeds it.
+    expect(LoginThrottleFail(key, 3).allowed).toBe(false);
   });
 });

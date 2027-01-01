@@ -194,6 +194,7 @@ describe("FileRoutes permissions", () => {
     expect(thumbnail.headers["content-length"]).toBe(
       String(Buffer.byteLength("thumb-bytes")),
     );
+    expect(thumbnail.headers["cache-control"]).toBe("private, max-age=300");
 
     const preview = await ctx.fastify.inject({
       method: "GET",
@@ -208,6 +209,7 @@ describe("FileRoutes permissions", () => {
     expect(preview.headers["content-length"]).toBe(
       String(Buffer.byteLength("preview-bytes")),
     );
+    expect(preview.headers["cache-control"]).toBe("private, max-age=300");
     expect(checkAsyncMock).not.toHaveBeenCalled();
   });
 

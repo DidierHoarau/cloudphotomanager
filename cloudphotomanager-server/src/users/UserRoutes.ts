@@ -37,7 +37,12 @@ import {
   UserPermissionDataUpdateForUserStatement,
 } from "./UserPermissionData";
 import { UserPermissionInfoValidate } from "./UserPermissionValidation";
-import { LoginThrottleHit } from "./LoginThrottle";
+import {
+  LoginThrottleCheck,
+  LoginThrottleFail,
+  LoginThrottleSuccess,
+} from "./LoginThrottle";
+import { LOGIN_CODE_COOKIE_SENTINEL } from "./LoginCodes";
 import { SyncRoutesCloseUserSockets } from "../sync/SyncRoutes";
 import { SqlDbUtilsGetDatabase } from "@devopsplaybook.io/common-utils";
 import { OTelLogger } from "../OTelContext";
@@ -77,9 +82,9 @@ export class UserRoutes {
     fastify.get("/status/initialization", async (req, res) => {
       const span = OTelRequestSpan(req);
       if ((await UserDataList(span)).length === 0) {
-        res.status(201).send({ initialized: false });
+        res.status(200).send({ initialized: false });
       } else {
-        res.status(201).send({ initialized: true });
+        res.status(200).send({ initialized: true });
       }
     });
 
@@ -124,10 +129,8 @@ export class UserRoutes {
       // Throttle keyed by IP + lowercased name: a single account cannot be
       // brute-forced even when the attacker rotates IPs partially, and a
       // shared IP does not lock out other users.
-      const throttle = LoginThrottleHit(
-        `login:${req.ip || "unknown"}:${name.toLowerCase()}`,
-        LOGIN_MAX_ATTEMPTS,
-      );
+      const throttleKey = `login:${req.ip || "unknown"}:${name.toLowerCase()}`;
+      const throttle = LoginThrottleCheck(throttleKey, LOGIN_MAX_ATTEMPTS);
       if (!throttle.allowed) {
         logger.warn(
           `Login throttled for ${name} from ${req.ip || "unknown"}`,
@@ -141,20 +144,32 @@ export class UserRoutes {
         // Compare against a dummy hash so an unknown user costs the same
         // bcrypt work as a known one (no timing-based username enumeration).
         await UserPasswordDummyCheckPassword(password);
+        LoginThrottleFail(throttleKey, LOGIN_MAX_ATTEMPTS);
         logger.warn(
           `Login failed for unknown user ${name} from ${req.ip || "unknown"}`,
           span,
         );
         return res.status(403).send({ error: "Authentication Failed" });
       } else if (await UserPasswordCheckPassword(span, user, password)) {
+        LoginThrottleSuccess(throttleKey);
         const token = await AuthGenerateJWT(span, user);
         (res as any).setCookie(
           AuthSessionCookieName(secure),
           token,
           AuthSessionCookieOptions(secure),
         );
-        return res.status(201).send({ success: true, token });
+        // Mirror the cookie-reissue branch above: only API clients that
+        // authenticated with an Authorization header receive the JWT in the
+        // body; cookie clients get a non-secret placeholder so a script
+        // cannot read a usable bearer token back out.
+        if (req.headers?.authorization) {
+          return res.status(201).send({ success: true, token });
+        }
+        return res
+          .status(201)
+          .send({ success: true, token: LOGIN_CODE_COOKIE_SENTINEL });
       } else {
+        LoginThrottleFail(throttleKey, LOGIN_MAX_ATTEMPTS);
         logger.warn(
           `Login failed for ${name} from ${req.ip || "unknown"}`,
           span,
@@ -342,8 +357,9 @@ export class UserRoutes {
       if (!userSession.isAuthenticated) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      const throttle = LoginThrottleHit(
-        `password:${userSession.userId}`,
+      const throttleKey = `password:${userSession.userId}`;
+      const throttle = LoginThrottleCheck(
+        throttleKey,
         PASSWORD_CHANGE_MAX_ATTEMPTS,
       );
       if (!throttle.allowed) {
@@ -364,10 +380,12 @@ export class UserRoutes {
         return res.status(400).send({ error: passwordError });
       }
       if (!(await UserPasswordCheckPassword(span, user, oldPassword))) {
+        LoginThrottleFail(throttleKey, PASSWORD_CHANGE_MAX_ATTEMPTS);
         return res.status(403).send({ error: "Old Password Wrong" });
       }
       await UserPasswordSetPassword(span, user, newPassword);
       await UserDataUpdate(span, user);
+      LoginThrottleSuccess(throttleKey);
       // Changing the password revokes every existing session, then the
       // caller gets a fresh credential so it stays logged in.
       await UserDataBumpTokenVersion(span, user.id);

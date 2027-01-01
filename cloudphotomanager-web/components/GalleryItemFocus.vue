@@ -759,7 +759,7 @@ export default {
         SyncStore().markFilesAsPending([this.file.id]);
         SyncStore().markOperationInProgress();
         await axios.post(
-          `${this.serverUrl}/accounts/${this.file.accountId}/files/batch/operations/fileCacheDelete`,
+          `${this.serverUrl}/accounts/${this.file.accountId}/files/batch/operations/fileCacheRebuild`,
           { fileIdList: [this.file.id] },
           await AuthService.getAuthHeader(),
         );

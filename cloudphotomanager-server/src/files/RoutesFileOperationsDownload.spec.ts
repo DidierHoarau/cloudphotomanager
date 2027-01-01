@@ -202,6 +202,20 @@ describe("RoutesFileOperationsDownload", () => {
     expect(empty.statusCode).toBe(400);
   });
 
+  it("rejects non-array or malformed fileIdList bodies with 400", async () => {
+    for (const fileIdList of ["nope", 42, {}, null, [fileOne.id, 42]]) {
+      const res = await ctx.fastify.inject({
+        method: "POST",
+        url: downloadUrl(accountA.id),
+        headers: routeSpecAuthHeaders(tokenAdmin),
+        payload: { fileIdList },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBeTruthy();
+    }
+    expect(getAccountMock).not.toHaveBeenCalled();
+  });
+
   it("rejects selections above the size cap", async () => {
     const res = await ctx.fastify.inject({
       method: "POST",
@@ -282,6 +296,58 @@ describe("RoutesFileOperationsDownload", () => {
     expect(entries.get("z/one.jpg")).toBe("original-of-one.jpg");
     expect(entries.get("z/two.jpg")).toBe("original-of-two.jpg");
     expect(entries.get("z/sub/three.jpg")).toBe("original-of-three.jpg");
+  });
+
+  it("aborts and closes the response when a download fails mid-stream", async () => {
+    const accountDir = path.join(ctx.tmpDir, "cache", accountA.id);
+    await waitForCleanup(() => countDirs(accountDir) === 0);
+
+    const downloaded: string[] = [];
+    const stub = stubAccount(accountA.id, true);
+    getAccountMock.mockResolvedValue({
+      ...stub,
+      downloadFile: jest.fn(
+        async (
+          _span: any,
+          file: any,
+          destinationFolderpath: string,
+          destinationFilename: string,
+        ) => {
+          downloaded.push(file.id);
+          if (downloaded.length === 2) {
+            throw new Error("provider unavailable");
+          }
+          await fs.writeFile(
+            path.join(destinationFolderpath, destinationFilename),
+            `original-of-${file.filename}`,
+          );
+        },
+      ),
+    });
+
+    const outcome: any = await Promise.race([
+      ctx.fastify
+        .inject({
+          method: "POST",
+          url: downloadUrl(accountA.id),
+          headers: routeSpecAuthHeaders(tokenAdmin),
+          payload: { fileIdList: [fileOne.id, fileTwo.id] },
+        })
+        .then(
+          (res) => ({ kind: "response", res }),
+          (err) => ({ kind: "error", err }),
+        ),
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ kind: "timeout" }), 3000),
+      ),
+    ]);
+    expect(outcome.kind).not.toBe("timeout");
+    expect(downloaded).toEqual([fileOne.id, fileTwo.id]);
+
+    await waitForCleanup(
+      () => listFiles(path.join(ctx.tmpDir, "cache")).length === 0,
+    );
+    expect(listFiles(path.join(ctx.tmpDir, "cache"))).toEqual([]);
   });
 
   it("keeps at most one original on disk at a time", async () => {

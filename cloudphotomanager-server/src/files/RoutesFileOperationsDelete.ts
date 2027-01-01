@@ -3,6 +3,7 @@ import { FileDataGet, FileDataTrash } from "./FileData";
 import { SyncQueueBroadcastOperationComplete } from "../sync/SyncQueue";
 import { AuthGetUserSession, AuthIsAdmin } from "../users/Auth";
 import { OTelRequestSpan } from "@devopsplaybook.io/otel-utils-fastify";
+import { BatchFileIdListValidate } from "./BatchValidation";
 
 export class RoutesFileOperationsDelete {
   //
@@ -26,10 +27,11 @@ export class RoutesFileOperationsDelete {
         return res.status(403).send({ error: "Access Denied" });
       }
 
-      const fileIdList = req.body?.fileIdList;
-      if (!Array.isArray(fileIdList) || fileIdList.length === 0) {
-        return res.status(400).send({ error: "Missing parameter: fileIdList" });
+      const validation = BatchFileIdListValidate(req.body?.fileIdList);
+      if ("error" in validation) {
+        return res.status(400).send({ error: validation.error });
       }
+      const fileIdList = validation.fileIdList;
 
       for (const fileId of fileIdList) {
         const file = await FileDataGet(span, fileId);

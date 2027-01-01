@@ -93,3 +93,88 @@ export function LoginThrottleSize(): number {
 export function LoginThrottleReset(): void {
   buckets.clear();
 }
+
+// Returns the active bucket for `key`, moving it to the end of the Map (LRU
+// order) and creating it when absent.
+function bucketTouch(
+  key: string,
+  now: number,
+  windowSeconds: number,
+): ThrottleBucket {
+  let bucket = buckets.get(key);
+  if (bucket && bucket.resetAt > now) {
+    buckets.delete(key);
+  } else {
+    bucket = { count: 0, resetAt: now + windowSeconds * 1000, strikes: 0 };
+  }
+  buckets.set(key, bucket);
+  return bucket;
+}
+
+// Reports whether an attempt for `key` is allowed without recording it: a
+// blocked key gets its backoff extended (same exponential schedule as
+// LoginThrottleHit) so repeated blocked probes keep it locked.
+export function LoginThrottleCheck(
+  key: string,
+  limit: number,
+  windowSeconds = 60,
+): LoginThrottleResult {
+  const now = Date.now();
+  pruneExpired(now);
+  const bucket = buckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    if (bucket) {
+      buckets.delete(key);
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  buckets.delete(key);
+  buckets.set(key, bucket);
+  if (bucket.count >= limit) {
+    bucket.strikes = Math.min(bucket.strikes + 1, MAX_STRIKES);
+    const backoffMs = windowSeconds * 1000 * Math.pow(2, bucket.strikes);
+    bucket.resetAt = Math.max(
+      bucket.resetAt,
+      now + Math.min(backoffMs, MAX_BACKOFF_SECONDS * 1000),
+    );
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+    };
+  }
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+// Records one failed attempt for `key`. Only credential failures call this, so
+// successful logins never count against the window.
+export function LoginThrottleFail(
+  key: string,
+  limit: number,
+  windowSeconds = 60,
+): LoginThrottleResult {
+  const now = Date.now();
+  pruneExpired(now);
+  const bucket = bucketTouch(key, now, windowSeconds);
+  bucket.count++;
+  let result: LoginThrottleResult = { allowed: true, retryAfterSeconds: 0 };
+  if (bucket.count > limit) {
+    bucket.strikes = Math.min(bucket.strikes + 1, MAX_STRIKES);
+    const backoffMs = windowSeconds * 1000 * Math.pow(2, bucket.strikes);
+    bucket.resetAt = Math.max(
+      bucket.resetAt,
+      now + Math.min(backoffMs, MAX_BACKOFF_SECONDS * 1000),
+    );
+    result = {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+    };
+  }
+  evictOverflow();
+  return result;
+}
+
+// Clears the failures recorded for `key` (called after a successful
+// authentication or password update).
+export function LoginThrottleSuccess(key: string): void {
+  buckets.delete(key);
+}

@@ -14,12 +14,13 @@ import {
   PathIsInsideRoot,
   ZipEntryNameValidate,
 } from "./PathValidation";
+import { MAX_BATCH_ITEMS } from "./BatchValidation";
 
 const logger = OTelLogger().createModuleLogger("BulkZipDownload");
 
 // Bounds the request against the reverse-proxy timeout: the zip is streamed
 // while originals are downloaded one by one from the cloud account.
-export const MAX_BULK_DOWNLOAD_FILES = 500;
+export const MAX_BULK_DOWNLOAD_FILES = MAX_BATCH_ITEMS;
 
 export interface BulkZipItem {
   file: File;
@@ -170,45 +171,65 @@ export async function BulkZipDownloadFiles(
   const archive = new ZipArchive();
   archive.on("error", (err) => {
     logger.error("Error Building Zip Archive", err, context);
-    res.raw.destroy(err);
+    if (!res.raw.destroyed) {
+      res.raw.destroy(err);
+    }
   });
   res.send(archive);
 
   const tmpDirs: string[] = [];
   try {
-    for (const item of items) {
-      const tmpDir = await FileDataGetFileTmpDir(
-        context,
-        item.file.accountId,
-        item.file.id,
-      );
-      tmpDirs.push(tmpDir);
-      try {
-        await fs.ensureDir(tmpDir);
-        // The download path is derived from the validated filename; the
-        // containment check is defense-in-depth if that validation ever
-        // regresses.
-        const localPath = path.resolve(tmpDir, item.file.filename);
-        if (!PathIsInsideRoot(tmpDir, localPath)) {
-          throw new Error("Download path escapes the temp dir");
-        }
-        const account = accounts.get(item.file.accountId);
-        await account.downloadFile(
+    try {
+      for (const item of items) {
+        const tmpDir = await FileDataGetFileTmpDir(
           context,
-          item.file,
-          tmpDir,
-          item.file.filename,
+          item.file.accountId,
+          item.file.id,
         );
-        await archiveFileAndAwaitEntry(archive, localPath, item.entryName);
-      } finally {
-        // The entry has been fully written when the helper resolves, so the
-        // original can be removed before downloading the next one.
-        await fs.remove(tmpDir).catch((err) => {
-          logger.error("Error Removing Zip Temp Dir", err, context);
-        });
+        tmpDirs.push(tmpDir);
+        try {
+          await fs.ensureDir(tmpDir);
+          // The download path is derived from the validated filename; the
+          // containment check is defense-in-depth if that validation ever
+          // regresses.
+          const localPath = path.resolve(tmpDir, item.file.filename);
+          if (!PathIsInsideRoot(tmpDir, localPath)) {
+            throw new Error("Download path escapes the temp dir");
+          }
+          const account = accounts.get(item.file.accountId);
+          await account.downloadFile(
+            context,
+            item.file,
+            tmpDir,
+            item.file.filename,
+          );
+          await archiveFileAndAwaitEntry(archive, localPath, item.entryName);
+        } finally {
+          // The entry has been fully written when the helper resolves, so the
+          // original can be removed before downloading the next one.
+          await fs.remove(tmpDir).catch((err) => {
+            logger.error("Error Removing Zip Temp Dir", err, context);
+          });
+        }
       }
+      await archive.finalize();
+    } catch (err) {
+      // A per-item failure happens after the headers were sent: abort the
+      // archive and destroy the response so the client does not hang until
+      // the proxy timeout waiting for an archive that will never finish.
+      logger.error("Error Streaming Zip Archive", err, context);
+      try {
+        archive.abort();
+      } catch {
+        // archive already finished/aborted
+      }
+      if (!res.raw.destroyed) {
+        res.raw.destroy(
+          err instanceof Error ? err : new Error(String(err)),
+        );
+      }
+      return null;
     }
-    await archive.finalize();
   } finally {
     for (const tmpDir of tmpDirs) {
       await fs.remove(tmpDir).catch((err) => {

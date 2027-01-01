@@ -121,6 +121,25 @@ describe("RoutesFileOperationsFavorite", () => {
     expect(nonBooleanFavorite.statusCode).toBe(400);
   });
 
+  it("rejects non-array, mixed or oversized file lists with 400", async () => {
+    for (const fileIdList of [
+      "nope",
+      42,
+      {},
+      [fileOne.id, 42],
+      [fileOne.id, null],
+      Array.from({ length: 501 }, (_, i) => `file-${i}`),
+    ]) {
+      const res = await ctx.fastify.inject({
+        method: "POST",
+        url: favoriteUrl(accountA.id),
+        headers: routeSpecAuthHeaders(tokenAdmin),
+        payload: { fileIdList, favorite: true },
+      });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
   it("toggles the favorite flag on and off for a batch", async () => {
     const set = await ctx.fastify.inject({
       method: "POST",

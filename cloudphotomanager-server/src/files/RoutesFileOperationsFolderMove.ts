@@ -6,6 +6,7 @@ import { AuthGetUserSession, AuthIsAdmin } from "../users/Auth";
 import { FileDataGet } from "./FileData";
 import { FolderDataListForAccount } from "../folders/FolderData";
 import { FolderPathValidate } from "./PathValidation";
+import { BatchFileIdListValidate } from "./BatchValidation";
 
 export class RoutesFileOperationsFolderMove {
   //
@@ -26,21 +27,20 @@ export class RoutesFileOperationsFolderMove {
       if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      if (!req.body.fileIdList || req.body.fileIdList.length === 0) {
-        return res.status(400).send({ error: "Missing parameter: fileIdList" });
+      const validation = BatchFileIdListValidate(req.body?.fileIdList);
+      if ("error" in validation) {
+        return res.status(400).send({ error: validation.error });
       }
-      const folderpathError = FolderPathValidate(req.body.folderpath);
+      const folderpath = req.body?.folderpath;
+      const folderpathError = FolderPathValidate(folderpath);
       if (folderpathError) {
         return res.status(400).send({ error: folderpathError });
       }
 
       const accountId = req.params.accountId;
-      const folderpath = req.body.folderpath;
+      const fileIdList = validation.fileIdList;
 
-      for (const fileId of req.body.fileIdList) {
-        if (typeof fileId !== "string" || fileId.length === 0) {
-          return res.status(400).send({ error: "Missing parameter: fileId" });
-        }
+      for (const fileId of fileIdList) {
         const file = await FileDataGet(span, fileId);
         if (!file) {
           return res.status(404).send({ error: "File not found" });
@@ -55,7 +55,7 @@ export class RoutesFileOperationsFolderMove {
         return res.status(400).send({ error: "Destination folder not found" });
       }
 
-      for (const fileId of req.body.fileIdList) {
+      for (const fileId of fileIdList) {
         SyncQueueQueueItem(
           accountId,
           `folderMove:${accountId}:${fileId}:${folderpath}`,

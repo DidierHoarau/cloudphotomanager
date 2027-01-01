@@ -15,6 +15,7 @@ import {
   UserPermissionContextGet,
 } from "../users/UserPermissionCheck";
 import { PaginationParse } from "../utils-std-ts/Pagination";
+import { BatchFileIdListValidate } from "./BatchValidation";
 
 export class TrashRoutes {
   //
@@ -92,12 +93,13 @@ export class TrashRoutes {
       if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      const fileIdList = req.body?.fileIdList;
-      if (!Array.isArray(fileIdList) || fileIdList.length === 0) {
-        return res.status(400).send({ error: "Missing parameter: fileIdList" });
+      const validation = BatchFileIdListValidate(req.body?.fileIdList);
+      if ("error" in validation) {
+        return res.status(400).send({ error: validation.error });
       }
-      let restoredCount = 0;
-      const restoredFileIds: string[] = [];
+      const fileIdList = validation.fileIdList;
+      // Validate every id before mutating anything, so an invalid later id
+      // does not leave a partial restore behind.
       for (const fileId of fileIdList) {
         const file = await FileDataGet(span, fileId);
         if (!file) {
@@ -106,6 +108,10 @@ export class TrashRoutes {
         if (file.accountId !== req.params.accountId) {
           return res.status(403).send({ error: "Access Denied" });
         }
+      }
+      let restoredCount = 0;
+      const restoredFileIds: string[] = [];
+      for (const fileId of fileIdList) {
         const rowsAffected = await FileDataRestore(
           span,
           fileId,
@@ -126,10 +132,11 @@ export class TrashRoutes {
       if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      const fileIdList = req.body?.fileIdList;
-      if (!Array.isArray(fileIdList) || fileIdList.length === 0) {
-        return res.status(400).send({ error: "Missing parameter: fileIdList" });
+      const validation = BatchFileIdListValidate(req.body?.fileIdList);
+      if ("error" in validation) {
+        return res.status(400).send({ error: validation.error });
       }
+      const fileIdList = validation.fileIdList;
       // Only currently-trashed files can be purged: the actual cloud delete
       // is done by the fileDelete queue operation on rows the folder sync
       // still reconciles.

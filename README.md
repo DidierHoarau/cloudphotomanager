@@ -201,6 +201,15 @@ spec:
       storage: 100Gi
 ```
 
+## CORS
+
+Cross-origin access is disabled by default: the bundled web front-end is
+served from the same origin as the API. Set `CORS_POLICY_ORIGIN` to a
+comma-separated list of explicit origins (for example
+`https://photos.example.com`) when the front-end is served from another
+origin. Requests carry credentials, so `*` is rejected and ignored (CORS stays
+disabled) instead of being passed to the browser.
+
 ## Resource sizing
 
 Image classification (ONNX Runtime via `@huggingface/transformers`) loads a

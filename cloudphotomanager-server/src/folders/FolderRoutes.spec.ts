@@ -12,6 +12,8 @@ import {
   RouteSpecContext,
 } from "../specTestUtils/RouteSpecHarness";
 import { UtilsMd5 } from "../Utils";
+import { Folder } from "../model/Folder";
+import { MAX_BATCH_ITEMS } from "../files/BatchValidation";
 
 jest.mock("../analysis/AnalysisImages", () => ({
   AnalysisImagesGetLabels: jest.fn().mockResolvedValue([]),
@@ -363,6 +365,47 @@ describe("FolderRoutes permissions", () => {
     expect(res.statusCode).toBe(200);
     const syncedFolderIds = queueItemMock.mock.calls.map((call) => call[1]);
     expect(syncedFolderIds.sort()).toEqual([folderP.id, folderPChild.id].sort());
+  });
+
+  it("restricts deep-sync to admins", async () => {
+    queueItemMock.mockClear();
+    const res = await ctx.fastify.inject({
+      method: "PUT",
+      url: `/api/accounts/${accountA.id}/folders/${folderP.id}/deep-sync`,
+      headers: routeSpecAuthHeaders(tokenUserP),
+    });
+    expect(res.statusCode).toBe(403);
+    expect(queueItemMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects deep-sync above the folder cap without queueing anything", async () => {
+    queueItemMock.mockClear();
+    const accountBig = await routeSpecCreateAccount(ctx, "acct-folders-big");
+    const folderBig = await routeSpecCreateFolder(ctx, accountBig.id, "/big");
+    const children: Folder[] = [];
+    for (let i = 0; i < MAX_BATCH_ITEMS; i++) {
+      const child = new Folder(
+        accountBig.id,
+        `/big/f${String(i).padStart(4, "0")}`,
+      );
+      child.idCloud = path.join(
+        ctx.rootPath,
+        child.folderpath.replace(/^\//, ""),
+      );
+      child.dateSync = new Date();
+      child.dateUpdated = new Date();
+      children.push(child);
+    }
+    await ctx.folderData.FolderDataAddBatch(ctx.span, children);
+
+    const res = await ctx.fastify.inject({
+      method: "PUT",
+      url: `/api/accounts/${accountBig.id}/folders/${folderBig.id}/deep-sync`,
+      headers: routeSpecAuthHeaders(tokenAdmin),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain("Too many folders");
+    expect(queueItemMock).not.toHaveBeenCalled();
   });
 
   it("keeps local state untouched when the cloud folder delete fails (D3)", async () => {

@@ -19,6 +19,7 @@ import { FileDataGet } from "../files/FileData";
 import { UserDataGet } from "../users/UserData";
 import { OTelRequestSpan } from "@devopsplaybook.io/otel-utils-fastify";
 import { OTelTracer } from "../OTelContext";
+import { SyncEventObjectTypes } from "../model/SyncEventObjectTypes";
 import {
   UserPermissionContext,
   UserPermissionContextFolderIsPermitted,
@@ -367,11 +368,20 @@ export class SyncRoutes {
         processingFileIds: [],
         truncated: false,
       });
-      const recentEvents = (await SyncEventHistoryGetRecent()).filter((event) =>
-        cache.permissionContext.grants.some(
-          (grant) => grant.accountId === event.accountId,
-        ),
-      );
+      const recentEvents = [];
+      for (const event of await SyncEventHistoryGetRecent()) {
+        if (
+          await itemIsVisible(span, cache, {
+            accountId: event.accountId,
+            folderId:
+              event.objectType === SyncEventObjectTypes.FOLDER
+                ? event.objectId
+                : undefined,
+          })
+        ) {
+          recentEvents.push(event);
+        }
+      }
       return res.status(200).send({
         sync: queueMessage.counts,
         recentEvents,

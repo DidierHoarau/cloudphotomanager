@@ -51,6 +51,25 @@ describe("RoutesFileOperationsDelete", () => {
     expect(res.json().error).toContain("fileIdList");
   });
 
+  it("rejects empty, non-array, mixed or oversized lists with 400", async () => {
+    for (const fileIdList of [
+      [],
+      "nope",
+      42,
+      {},
+      [fileA.id, 42],
+      Array.from({ length: 501 }, (_, i) => `file-${i}`),
+    ]) {
+      const res = await ctx.fastify.inject({
+        method: "POST",
+        url: url(),
+        headers: routeSpecAuthHeaders(tokenAdmin),
+        payload: { fileIdList },
+      });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
   it("moves the files to the trash for an admin", async () => {
     const res = await ctx.fastify.inject({
       method: "POST",

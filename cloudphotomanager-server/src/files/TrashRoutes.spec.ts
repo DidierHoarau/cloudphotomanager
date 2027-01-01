@@ -140,6 +140,36 @@ describe("TrashRoutes", () => {
     expect(restoreAgain.json()).toEqual({ restored: 0 });
   });
 
+  it("does not partially restore when a later id is invalid", async () => {
+    const fileKeepTrashed = await routeSpecCreateFile(
+      ctx,
+      accountA.id,
+      folderP,
+      "restore-order.jpg",
+    );
+    await ctx.fileData.FileDataTrash(ctx.span, fileKeepTrashed.id, accountA.id);
+
+    const res = await ctx.fastify.inject({
+      method: "POST",
+      url: `/api/accounts/${accountA.id}/trash/restore`,
+      headers: routeSpecAuthHeaders(tokenAdmin),
+      payload: { fileIdList: [fileKeepTrashed.id, "no-such-file"] },
+    });
+    expect(res.statusCode).toBe(404);
+
+    const stored = await ctx.fileData.FileDataGet(ctx.span, fileKeepTrashed.id);
+    expect(stored.trashed).toBe(1);
+
+    // Cleanup: restore the file so later tests see the original state.
+    const restored = await ctx.fastify.inject({
+      method: "POST",
+      url: `/api/accounts/${accountA.id}/trash/restore`,
+      headers: routeSpecAuthHeaders(tokenAdmin),
+      payload: { fileIdList: [fileKeepTrashed.id] },
+    });
+    expect(restored.statusCode).toBe(200);
+  });
+
   it("purge enqueues fileDelete queue items for trashed files only", async () => {
     // Purging a file that is not trashed is rejected.
     const notTrashed = await ctx.fastify.inject({
@@ -230,7 +260,8 @@ describe("TrashRoutes", () => {
     expect(ok.statusCode).toBe(200);
   });
 
-  it("rejects restore and purge without a fileIdList with 400", async () => {
+  it("rejects restore and purge without a valid fileIdList with 400", async () => {
+    const tooMany = Array.from({ length: 501 }, (_, i) => `file-${i}`);
     for (const action of ["restore", "purge"]) {
       const noBody = await ctx.fastify.inject({
         method: "POST",
@@ -239,13 +270,22 @@ describe("TrashRoutes", () => {
       });
       expect(noBody.statusCode).toBe(400);
 
-      const notAnArray = await ctx.fastify.inject({
-        method: "POST",
-        url: `/api/accounts/${accountA.id}/trash/${action}`,
-        headers: routeSpecAuthHeaders(tokenAdmin),
-        payload: { fileIdList: "nope" },
-      });
-      expect(notAnArray.statusCode).toBe(400);
+      for (const fileIdList of [
+        "nope",
+        42,
+        {},
+        [],
+        [fileP2.id, 42],
+        tooMany,
+      ]) {
+        const res = await ctx.fastify.inject({
+          method: "POST",
+          url: `/api/accounts/${accountA.id}/trash/${action}`,
+          headers: routeSpecAuthHeaders(tokenAdmin),
+          payload: { fileIdList },
+        });
+        expect(res.statusCode).toBe(400);
+      }
     }
   });
 
