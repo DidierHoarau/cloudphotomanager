@@ -98,7 +98,7 @@
             :enableSelection="true"
             :selectedFiles="selectedFiles"
             @focusGalleryItem="focusGalleryItem"
-            @onFileSelected="onFileSelected"
+            @onFileSelected="toggleSelection"
           />
           <button
             v-if="hasMore"
@@ -117,20 +117,39 @@
         :selectedFiles="selectedFiles"
         :shareToken="token"
         class="share-item-focus"
-        @onFileClosed="displayFullScreen = false"
-        @onFileSelected="onFileSelected"
+        @onFileClosed="closeViewer"
+        @onFileSelected="toggleSelection"
       />
     </template>
   </div>
 </template>
 
 <script>
+import { ref } from "vue";
 import { ShareService } from "~~/services/ShareService";
 import { BulkDownloadService } from "~~/services/BulkDownloadService";
 import { handleError, EventBus, EventTypes } from "~~/services/EventBus";
-import { findIndex } from "lodash";
+import { useSelection } from "~~/composables/useSelection";
+import { useGalleryViewer } from "~~/composables/useGalleryViewer";
+import { formatDate as formatDateValue, formatSize } from "~~/utils/Format";
 
 export default {
+  setup() {
+    const files = ref([]);
+    const { selectedFiles, toggleSelection, clearSelection } = useSelection();
+    const { displayFullScreen, positionFocus, focusGalleryItem, closeViewer } =
+      useGalleryViewer(files, selectedFiles);
+    return {
+      files,
+      selectedFiles,
+      toggleSelection,
+      clearSelection,
+      displayFullScreen,
+      positionFocus,
+      focusGalleryItem,
+      closeViewer,
+    };
+  },
   data() {
     return {
       token: "",
@@ -138,16 +157,12 @@ export default {
       shareMeta: null,
       folders: [],
       currentFolder: null,
-      files: [],
-      selectedFiles: [],
       currentPage: 0,
       pageSize: 60,
       hasMore: false,
       loading: false,
       loadingMore: false,
       downloading: false,
-      displayFullScreen: false,
-      positionFocus: 0,
     };
   },
   computed: {
@@ -261,7 +276,7 @@ export default {
       if (reset) {
         this.currentPage = 0;
         this.files = [];
-        this.selectedFiles = [];
+        this.clearSelection();
       }
       let result;
       if (this.isFolder) {
@@ -306,7 +321,7 @@ export default {
         return;
       }
       this.currentFolder = { id: folder.id, folderpath: folder.path };
-      this.displayFullScreen = false;
+      this.closeViewer();
       this.loading = true;
       try {
         await this.fetchFiles(true);
@@ -315,17 +330,6 @@ export default {
       } finally {
         this.loading = false;
       }
-    },
-    onFileSelected(file) {
-      const selectedIndex = findIndex(this.selectedFiles, { id: file.id });
-      if (selectedIndex < 0) {
-        this.selectedFiles.push(file);
-      } else {
-        this.selectedFiles.splice(selectedIndex, 1);
-      }
-    },
-    clearSelection() {
-      this.selectedFiles = [];
     },
     async downloadSelected() {
       if (this.downloading || this.selectedFiles.length === 0) return;
@@ -356,26 +360,11 @@ export default {
         this.downloading = false;
       }
     },
-    focusGalleryItem(file) {
-      this.displayFullScreen = true;
-      this.positionFocus = this.files.findIndex((f) => f.id === file.id);
-    },
     displaySize(size) {
-      if (!size) return "";
-      if (size > 1000000000) {
-        return (Number(size) / 1000000000).toFixed(1) + " GB";
-      }
-      if (size > 1000000) {
-        return (Number(size) / 1000000).toFixed(1) + " MB";
-      }
-      if (size > 1000) {
-        return (Number(size) / 1000).toFixed(1) + " KB";
-      }
-      return size + " B";
+      return formatSize(size, { zeroAsEmpty: true });
     },
     formatDate(date) {
-      if (!date) return "";
-      return new Date(date).toLocaleString();
+      return formatDateValue(date);
     },
   },
 };
@@ -479,12 +468,6 @@ export default {
   margin: 0;
 }
 .share-item-focus {
-  background-color: black;
-  position: fixed;
-  top: 0;
-  right: 0;
-  width: 100vw;
-  height: 100vh;
   z-index: 100;
 }
 @media (max-width: 900px) {

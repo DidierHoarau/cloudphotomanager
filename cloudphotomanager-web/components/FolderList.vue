@@ -16,9 +16,16 @@
           :class="{ 'source-active': selectedFolderId == folder.id }"
           :ref="'folder-' + folder.id"
         >
-          <span
-            @click="toggleFolderCollapsed(index)"
+          <button
+            type="button"
             class="folder-layout-indent"
+            :aria-label="
+              folder.isCollapsed
+                ? `Expand folder ${folder.name}`
+                : `Collapse folder ${folder.name}`
+            "
+            :aria-expanded="!folder.isCollapsed"
+            @click.stop="toggleFolderCollapsed(index)"
           >
             <span
               v-if="!folderFilter"
@@ -28,17 +35,24 @@
             <i v-if="folder.children === 0" class="bi bi-images"></i>
             <i v-else-if="folder.isCollapsed" class="bi bi-folder"></i>
             <i v-else class="bi bi-folder2-open"></i>
-          </span>
-          <div @click="selectFolder(folder)" class="folder-layout-name">
-            <span v-if="!folder.isLabel"
-              ><i :class="'bi bi-' + folder.icon"></i>&nbsp;</span
-            >
-            <span v-if="!folderFilter">{{ folder.name }}</span>
-            <span v-else>{{ folder.folderpath }}</span>
-          </div>
-          <div @click="selectFolder(folder)" class="folder-layout-count">
-            {{ folder.counts }}
-          </div>
+          </button>
+          <button
+            type="button"
+            class="folder-layout-select"
+            :aria-label="`Select folder ${folder.folderpath || folder.name}`"
+            @click="selectFolder(folder)"
+          >
+            <span class="folder-layout-name">
+              <span v-if="!folder.isLabel"
+                ><i :class="'bi bi-' + folder.icon"></i>&nbsp;</span
+              >
+              <span v-if="!folderFilter">{{ folder.name }}</span>
+              <span v-else>{{ folder.folderpath }}</span>
+            </span>
+            <span class="folder-layout-count">
+              {{ folder.counts }}
+            </span>
+          </button>
         </div>
       </template>
     </div>
@@ -66,6 +80,8 @@ export default {
       _folderUpdatedHandler: null,
       _folderCacheUpdatedHandler: null,
       _routeWatcherStop: null,
+      _scrollTimer: null,
+      _unmounted: false,
     };
   },
   computed: {
@@ -127,6 +143,11 @@ export default {
     );
   },
   unmounted() {
+    this._unmounted = true;
+    if (this._scrollTimer) {
+      clearTimeout(this._scrollTimer);
+      this._scrollTimer = null;
+    }
     if (this._folderUpdatedHandler) {
       EventBus.off(EventTypes.FOLDER_UPDATED, this._folderUpdatedHandler);
     }
@@ -145,7 +166,15 @@ export default {
       this.selectedFolderId = folderId;
       FoldersStore().expandToFolder(folderId);
       this.$nextTick(() => {
-        setTimeout(() => this.scrollToFolder(folderId), 300);
+        if (this._unmounted) return;
+        if (this._scrollTimer) {
+          clearTimeout(this._scrollTimer);
+        }
+        this._scrollTimer = setTimeout(() => {
+          this._scrollTimer = null;
+          if (this._unmounted) return;
+          this.scrollToFolder(folderId);
+        }, 300);
       });
     },
     scrollToFolder(folderId) {
@@ -176,17 +205,9 @@ export default {
 .folder-component-layout-filter {
   --pico-border-radius: 0rem;
 }
-@media (prefers-color-scheme: dark) {
-  .source-active {
-    background-color: var(--color-primary-focus-ring);
-    border-radius: var(--radius-sm);
-  }
-}
-@media (prefers-color-scheme: light) {
-  .source-active {
-    background-color: var(--color-primary-focus-ring);
-    border-radius: var(--radius-sm);
-  }
+.source-active {
+  background-color: var(--color-primary-focus-ring);
+  border-radius: var(--radius-sm);
 }
 
 .folder-component-layout {
@@ -208,32 +229,57 @@ export default {
 
 .folder-layout {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto 1fr;
+  align-items: center;
   padding: var(--space-xs) var(--space-sm);
   max-width: 100%;
   text-align: left;
-  cursor: pointer;
   border-radius: var(--radius-sm);
 }
 .folder-layout:hover {
   background-color: var(--color-primary-focus-ring);
 }
-.source-name-indent {
-  grid-column: 1;
+.folder-layout-indent,
+.folder-layout-select {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.folder-layout-indent {
+  display: flex;
+  align-items: center;
   padding-right: var(--space-sm);
+  width: auto;
+}
+.folder-layout-indent:focus-visible,
+.folder-layout-select:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
 }
 .folder-layout-indentation {
   display: inline-block;
   flex: none;
 }
+.folder-layout-select {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: var(--space-xs);
+  width: 100%;
+  text-align: left;
+}
 .folder-layout-name {
-  grid-column: 2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .folder-layout-count {
-  grid-column: 3;
   opacity: 0.2;
   font-size: var(--font-body);
 }

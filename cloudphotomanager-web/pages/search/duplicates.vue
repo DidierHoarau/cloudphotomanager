@@ -223,6 +223,7 @@ import Config from "~~/services/Config.ts";
 import { AuthService } from "~~/services/AuthService";
 import { DuplicateCountService } from "~~/services/DuplicateCountService";
 import { handleError, EventBus, EventTypes } from "~~/services/EventBus";
+import { formatDate as formatDateValue } from "~~/utils/Format";
 import {
   buildDuplicateTrashSummary,
   duplicateRemovalIds,
@@ -516,8 +517,7 @@ export default {
       return `${folderPath === "/" ? "" : folderPath}/${file.filename}`;
     },
     formatDate(value) {
-      if (!value) return "unknown date";
-      return new Date(value).toLocaleDateString();
+      return formatDateValue(value, { empty: "unknown date", dateOnly: true });
     },
     keepResolution(group) {
       return resolveDuplicateKeep(group, this.keepByHash, this.folderMap);

@@ -35,6 +35,9 @@ const syncStore = SyncStore();
 </script>
 
 <script>
+import { formatDate } from "~~/utils/Format";
+import { formatSize } from "~~/utils/Format";
+
 export default {
   props: {
     file: {
@@ -85,29 +88,10 @@ export default {
       this.$emit("focusGalleryItem", this.file);
     },
     displayDate(date) {
-      if (!date || new Date(date).getTime() === 0) {
-        return "";
-      }
-      return new Date(date).toLocaleString();
+      return formatDate(date, { epochIsEmpty: true });
     },
     displaySize(size) {
-      if (!size) {
-        return "";
-      }
-      try {
-        if (size > 1000000000) {
-          return (Number(size) / 1000000000).toFixed(1) + " GB";
-        }
-        if (size > 1000000) {
-          return (Number(size) / 1000000).toFixed(1) + " MB";
-        }
-        if (size > 1000) {
-          return (Number(size) / 1000).toFixed(1) + " KB";
-        }
-        return size + " B";
-      } catch (err) {
-        return "";
-      }
+      return formatSize(size, { zeroAsEmpty: true });
     },
   },
 };

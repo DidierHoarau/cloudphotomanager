@@ -62,10 +62,4 @@ export default {
 .menu-accounts span {
   margin-right: var(--space-base);
 }
-.menu-subcategory a {
-  text-decoration: none;
-}
-.inactive {
-  opacity: 0.4;
-}
 </style>

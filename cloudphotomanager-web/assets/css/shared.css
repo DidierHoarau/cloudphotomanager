@@ -44,6 +44,7 @@ main {
   cursor: pointer;
   margin-left: var(--space-sm);
   margin-right: var(--space-sm);
+  color: var(--color-text);
 }
 
 .actions,
@@ -57,14 +58,6 @@ main {
   cursor: pointer;
   margin-left: var(--space-sm);
   margin-right: var(--space-sm);
-}
-
-:root[data-theme="dark"] .actions i {
-  color: var(--color-text);
-}
-
-:root[data-theme="light"] .actions i {
-  color: var(--color-text);
 }
 
 /* ---------- Animations ---------- */
@@ -102,13 +95,8 @@ main {
 
 /* ---------- Loading ---------- */
 
-:root[data-theme="dark"] .loading-indicator {
-  --c: no-repeat linear-gradient(var(--color-text) 0 0);
-}
-:root[data-theme="light"] .loading-indicator {
-  --c: no-repeat linear-gradient(var(--color-text) 0 0);
-}
 .loading-indicator {
+  --c: no-repeat linear-gradient(var(--color-text) 0 0);
   width: 3rem;
   margin-left: auto;
   margin-right: auto;
@@ -153,4 +141,39 @@ main {
       20% 100%,
       20% 100%;
   }
+}
+
+/* ---------- Shared Overlays and Utilities ---------- */
+
+.gallery-item-focus,
+.share-item-focus,
+.album-item-focus {
+  background-color: black;
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 100vw;
+  height: 100vh;
+}
+
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-overlay);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

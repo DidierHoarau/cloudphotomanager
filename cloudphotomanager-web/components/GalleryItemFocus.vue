@@ -533,6 +533,13 @@ export default {
     this.loadMedia(true);
 
     this._onKeyDown = (event) => {
+      if (event.defaultPrevented) return;
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('dialog[open], [role="dialog"], [aria-modal="true"]')
+      ) {
+        return;
+      }
       const target = event.target;
       const tagName = target?.tagName ? target.tagName.toLowerCase() : "";
       const isContentEditable = !!target?.isContentEditable;
@@ -881,23 +888,16 @@ export default {
       this.confirmDialogCallback = async () => {
         const fileId = this.file.id;
         const accountId = this.file.accountId;
-        try {
-          await axios.post(
-            `${this.serverUrl}/accounts/${accountId}/files/batch/operations/fileDelete`,
-            { fileIdList: [fileId] },
-            await AuthService.getAuthHeader(),
-          );
-          SyncStore().markFilesAsPending([fileId]);
-          EventBus.emit(EventTypes.ALERT_MESSAGE, {
-            text: "Moved to Trash",
-          });
-          // Advance immediately (optimistic). Mark so the galleryFiles watcher
-          // and the OPERATION_COMPLETE listener don't double-advance.
-          this._removedByOperation = true;
-          this.removeFileAndAdvance([fileId]);
-        } catch (err) {
-          handleError(err);
-        }
+        const deleted = await FileDeleteStore().deleteFiles({
+          accountId,
+          fileIds: [fileId],
+          serverUrl: this.serverUrl,
+        });
+        if (!deleted) return;
+        // Advance immediately (optimistic). Mark so the galleryFiles watcher
+        // and the OPERATION_COMPLETE listener don't double-advance.
+        this._removedByOperation = true;
+        this.removeFileAndAdvance([fileId]);
       };
       this.showConfirmDialog = true;
     },
@@ -1728,17 +1728,6 @@ export default {
   font-size: var(--font-body);
   z-index: 300;
   pointer-events: none;
-}
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }
 .media-overlay {
   position: fixed;

@@ -1,16 +1,18 @@
 <template>
   <div class="page">
     <TabNavigation :tabs="settingsTabs" />
-    <div class="queue-tabs">
+    <nav class="tab-navigation" aria-label="Sync sections">
       <button
-        class="tab-btn"
+        type="button"
+        class="tab"
         :class="{ active: activeTab === 'queue' }"
         @click="setTab('queue')"
       >
         Queue
       </button>
       <button
-        class="tab-btn"
+        type="button"
+        class="tab"
         :class="{ active: activeTab === 'failures' }"
         @click="setTab('failures')"
       >
@@ -20,13 +22,14 @@
         }}</span>
       </button>
       <button
-        class="tab-btn"
+        type="button"
+        class="tab"
         :class="{ active: activeTab === 'health' }"
         @click="setTab('health')"
       >
         Health
       </button>
-    </div>
+    </nav>
 
     <template v-if="activeTab === 'queue'">
       <div class="queue-stats">
@@ -344,6 +347,7 @@ import Config from "~~/services/Config.ts";
 import { AuthService } from "~~/services/AuthService";
 import { handleError, EventBus, EventTypes } from "~~/services/EventBus";
 import { getSettingsTabs } from "~~/utils/SettingsTabs";
+import { formatDate as formatDateValue } from "~~/utils/Format";
 
 export default {
   data() {
@@ -363,6 +367,8 @@ export default {
       showRetryConfirm: false,
       retryTarget: null,
       retryingHealth: false,
+      queueBackoffMs: 0,
+      queueNextAttemptAt: 0,
     };
   },
   computed: {
@@ -498,11 +504,11 @@ export default {
       await this.fetchHealth();
     }
     this.intervalId = setInterval(async () => {
-      if (!this.loading) {
-        await this.fetchQueue();
-      }
       if (!SyncStore().wsConnected) {
-        await SyncStore().fetchFailures();
+        if (!this.loading && Date.now() >= this.queueNextAttemptAt) {
+          await this.fetchQueue({ background: true });
+        }
+        await SyncStore().fetchFailures({ background: true });
       }
       if (this.activeTab === "health") {
         await this.fetchHealth();
@@ -573,9 +579,7 @@ export default {
       return account ? account.name : accountId;
     },
     formatDate(value) {
-      if (!value) return "unknown";
-      const date = new Date(value);
-      return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+      return formatDateValue(value, { empty: "unknown", invalidRaw: true });
     },
     openRetryConfirm(account) {
       if (!this.canRetryEnrichment) return;
@@ -606,7 +610,7 @@ export default {
         this.retryingHealth = false;
       }
     },
-    async fetchQueue() {
+    async fetchQueue({ background = false } = {}) {
       try {
         const response = await axios.get(
           `${(await Config.get()).SERVER_URL}/sync/queue`,
@@ -628,8 +632,16 @@ export default {
             ? response.data.totalItems
             : countsObj.active + countsObj.waiting;
         this.httpTruncated = !!response.data.truncated;
+        this.queueBackoffMs = 0;
+        this.queueNextAttemptAt = 0;
       } catch (err) {
-        handleError(err);
+        this.queueBackoffMs = this.queueBackoffMs
+          ? Math.min(this.queueBackoffMs * 2, 60000)
+          : 5000;
+        this.queueNextAttemptAt = Date.now() + this.queueBackoffMs;
+        if (!background) {
+          handleError(err);
+        }
       } finally {
         this.loading = false;
       }
@@ -651,30 +663,6 @@ export default {
 </script>
 
 <style scoped>
-.queue-tabs {
-  display: flex;
-  gap: var(--space-xs);
-  border-bottom: 1px solid rgba(128, 128, 128, 0.25);
-  margin-bottom: var(--space-md);
-}
-.tab-btn {
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  padding: var(--space-sm) var(--space-base);
-  cursor: pointer;
-  font-size: var(--font-lg);
-  color: inherit;
-  opacity: 0.7;
-}
-.tab-btn.active {
-  opacity: 1;
-  border-bottom-color: currentColor;
-  font-weight: 500;
-}
-.tab-btn:hover {
-  opacity: 1;
-}
 .tab-badge {
   display: inline-block;
   margin-left: var(--space-sm);
@@ -783,16 +771,6 @@ code {
 small {
   opacity: 0.6;
   font-size: var(--font-base);
-}
-
-.confirm-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--color-overlay);
 }
 
 .health-offline,

@@ -1,6 +1,6 @@
 <template>
-  <dialog open>
-    <article class="dialog-standard dialog-select">
+  <dialog open @keydown="onKeydown">
+    <article ref="dialogArticle" tabindex="-1" class="dialog-standard dialog-select">
       <header>
         <a
           href="#close"
@@ -133,8 +133,8 @@
 </template>
 
 <script>
-import { find } from "lodash";
 import { FileUtils } from "~~/services/FileUtils";
+import { dialogFocusFirst, dialogTrapFocus } from "~~/utils/DialogFocus";
 
 export default {
   props: {
@@ -155,13 +155,35 @@ export default {
       typeSelections: [],
       duplicateSelections: [],
       allDuplicatesSelected: false,
+      restoreFocusElement: null,
     };
+  },
+  mounted() {
+    if (typeof document !== "undefined") {
+      this.restoreFocusElement =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    }
+    this.$nextTick(() => dialogFocusFirst(this.$refs.dialogArticle));
+  },
+  beforeUnmount() {
+    if (
+      this.restoreFocusElement &&
+      document.contains(this.restoreFocusElement)
+    ) {
+      this.restoreFocusElement.focus();
+    }
   },
   async created() {
     const monthLabelFormatter = new Intl.DateTimeFormat(undefined, {
       month: "long",
       year: "numeric",
     });
+    const dayMap = new Map();
+    const monthMap = new Map();
+    const yearMap = new Map();
+    const typeMap = new Map();
 
     for (const file of this.files) {
       const rawDate = new Date(file.dateMedia || file.dateSync || 0);
@@ -173,7 +195,7 @@ export default {
       const monthKey = dayKey.slice(0, 7);
       const yearKey = dayKey.slice(0, 4);
 
-      let daySelection = find(this.daySelections, { dayKey });
+      let daySelection = dayMap.get(dayKey);
       if (!daySelection) {
         daySelection = {
           dayKey,
@@ -183,11 +205,11 @@ export default {
           files: [],
           selected: false,
         };
-        this.daySelections.push(daySelection);
+        dayMap.set(dayKey, daySelection);
       }
       daySelection.files.push(file);
 
-      let monthSelection = find(this.monthSelections, { monthKey });
+      let monthSelection = monthMap.get(monthKey);
       if (!monthSelection) {
         monthSelection = {
           monthKey,
@@ -195,11 +217,11 @@ export default {
           files: [],
           selected: false,
         };
-        this.monthSelections.push(monthSelection);
+        monthMap.set(monthKey, monthSelection);
       }
       monthSelection.files.push(file);
 
-      let yearSelection = find(this.yearSelections, { yearKey });
+      let yearSelection = yearMap.get(yearKey);
       if (!yearSelection) {
         yearSelection = {
           yearKey,
@@ -207,12 +229,12 @@ export default {
           files: [],
           selected: false,
         };
-        this.yearSelections.push(yearSelection);
+        yearMap.set(yearKey, yearSelection);
       }
       yearSelection.files.push(file);
 
       const type = this.getType(file);
-      let typeSelection = find(this.typeSelections, { type });
+      let typeSelection = typeMap.get(type);
       if (!typeSelection) {
         typeSelection = {
           type,
@@ -220,7 +242,7 @@ export default {
           files: [],
           selected: false,
         };
-        this.typeSelections.push(typeSelection);
+        typeMap.set(type, typeSelection);
       }
       typeSelection.files.push(file);
 
@@ -233,6 +255,11 @@ export default {
         });
       }
     }
+
+    this.daySelections = Array.from(dayMap.values());
+    this.monthSelections = Array.from(monthMap.values());
+    this.yearSelections = Array.from(yearMap.values());
+    this.typeSelections = Array.from(typeMap.values());
 
     this.daySelections.sort((a, b) => b.dayKey.localeCompare(a.dayKey));
     this.monthSelections.sort((a, b) => b.monthKey.localeCompare(a.monthKey));
@@ -258,9 +285,13 @@ export default {
       if (type === "video") return "Videos";
       return "Other";
     },
-    formatDate(date) {
-      if (!date) return "Unknown date";
-      return new Date(date).toLocaleString();
+    onKeydown(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        this.clickedClose();
+        return;
+      }
+      dialogTrapFocus(event, this.$refs.dialogArticle);
     },
     async clickedClose() {
       this.$emit("onDone", {});

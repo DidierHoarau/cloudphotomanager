@@ -219,17 +219,6 @@ export default {
   opacity: 0.5;
   pointer-events: none;
 }
-.gallery-duplicate-badge {
-  position: absolute;
-  top: var(--space-xs);
-  right: var(--space-xs);
-  background: rgba(0, 0, 0, 0.6);
-  color: var(--color-text-inverse);
-  padding: 0.1em 0.4em;
-  border-radius: var(--radius-sm);
-  font-size: var(--font-xs);
-  pointer-events: none;
-}
 .gallery-favorite-badge {
   position: absolute;
   top: var(--space-xs);

@@ -218,6 +218,8 @@
 
 <script>
 import { countApplicableConflicts } from "~~/utils/SyncFailureActions";
+import { formatDate as formatDateValue } from "~~/utils/Format";
+import { formatSize as formatSizeValue } from "~~/utils/Format";
 
 export default {
   props: {
@@ -265,16 +267,10 @@ export default {
       };
     },
     formatDate(date) {
-      if (!date) return "Unknown";
-      return new Date(date).toLocaleString();
+      return formatDateValue(date, { empty: "Unknown" });
     },
     formatSize(bytes) {
-      if (bytes === null || bytes === undefined) return "Unknown";
-      if (bytes < 1024) return `${bytes} B`;
-      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-      if (bytes < 1024 * 1024 * 1024)
-        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-      return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      return formatSizeValue(bytes, { empty: "Unknown" });
     },
     describeError(failure) {
       const d = failure.data || {};
@@ -389,16 +385,6 @@ export default {
   display: flex;
   flex-direction: column;
   gap: var(--space-base);
-}
-
-.confirm-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--color-overlay);
 }
 
 .failures-toolbar {
