@@ -862,7 +862,7 @@ export default {
   font-size: var(--font-base);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 45em) {
   .duplicate-toolbar {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1036,7 +1036,7 @@ export default {
   text-align: center;
 }
 .duplicate-empty-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 .duplicate-empty-state p {
   margin: 0;

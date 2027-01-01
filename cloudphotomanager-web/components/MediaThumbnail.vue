@@ -173,7 +173,7 @@ export default {
   background: var(--color-bg-hover);
 }
 .media-thumb-placeholder i {
-  font-size: 2.5em;
+  font-size: var(--icon-size-md);
   opacity: 0.4;
 }
 .media-thumb-placeholder .bi-file-earmark-x,
@@ -212,10 +212,10 @@ export default {
   }
 }
 .media-thumb-video-overlay {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
   position: absolute;
   right: 0.1em;
-  bottom: 0em;
+  bottom: 0;
   opacity: 0.5;
   pointer-events: none;
 }
@@ -225,7 +225,7 @@ export default {
   left: var(--space-xs);
   color: var(--color-warning);
   font-size: var(--font-base);
-  filter: drop-shadow(0 0 0.15em rgba(0, 0, 0, 0.6));
+  filter: drop-shadow(0 0 0.15em var(--color-shadow-strong));
   pointer-events: none;
 }
 </style>

@@ -142,6 +142,6 @@ export default {
   text-align: center;
 }
 .shares-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 </style>

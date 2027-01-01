@@ -33,7 +33,7 @@ main {
 #page-alert-messages {
   position: fixed;
   right: var(--space-base);
-  bottom: 5em;
+  bottom: var(--space-4xl);
   max-width: 80vw;
 }
 

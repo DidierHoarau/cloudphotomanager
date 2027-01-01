@@ -35,8 +35,10 @@
 
 /* ── Header with close button on the right ────────────────── */
 .dialog-article header {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto;
   align-items: center;
+  column-gap: var(--space-sm);
 }
 .dialog-article header a.close {
   display: inline-flex;
@@ -47,9 +49,9 @@
   cursor: pointer;
   opacity: 0.6;
   text-decoration: none;
-  flex-shrink: 0;
-  margin-inline-start: auto;
-  order: 1;
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
 }
 .dialog-article header a.close::before {
   content: "\00d7";
@@ -250,10 +252,12 @@
   position: sticky;
   bottom: 0;
   z-index: 2;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
   gap: var(--space-sm);
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: end;
   margin: 0;
   padding: var(--space-base);
   border-top: 1px solid var(--color-border-light);

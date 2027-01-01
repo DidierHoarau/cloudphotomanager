@@ -429,7 +429,7 @@ export default {
   text-align: center;
 }
 .album-empty-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 .album-empty-state p {
   margin: 0;
@@ -440,7 +440,7 @@ export default {
 .album-item-focus {
   z-index: 100;
 }
-@media (max-width: 900px) {
+@media (max-width: 56.25em) {
   .album-layout {
     height: auto;
     overflow: visible;

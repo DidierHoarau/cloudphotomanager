@@ -341,7 +341,7 @@ export default {
   text-align: center;
 }
 .trash-empty-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 .trash-empty-state p {
   margin: 0;
@@ -353,7 +353,7 @@ export default {
 .gallery-item-focus {
   background-color: black;
   position: fixed;
-  top: 0em;
+  top: 0;
   right: 0;
   width: 100vw;
   height: 100vh;

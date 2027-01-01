@@ -399,7 +399,7 @@ export default {
   opacity: 0.8;
 }
 .share-stat {
-  padding: 0.1em 0.5em;
+  padding: var(--badge-padding);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-full);
 }
@@ -462,7 +462,7 @@ export default {
   padding: var(--space-3xl) var(--space-base);
 }
 .share-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 .share-state p {
   margin: 0;
@@ -470,7 +470,7 @@ export default {
 .share-item-focus {
   z-index: 100;
 }
-@media (max-width: 900px) {
+@media (max-width: 56.25em) {
   .share-layout {
     height: auto;
     overflow: visible;

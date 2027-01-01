@@ -438,7 +438,7 @@ export default {
   text-align: center;
 }
 .share-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 .share-state p {
   margin: 0;
@@ -451,9 +451,9 @@ export default {
   overflow-y: auto;
 }
 .share-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-sm);
   padding: var(--space-xs) 0;
   border-bottom: 1px solid var(--color-border-light);
@@ -462,9 +462,8 @@ export default {
   border-bottom: none;
 }
 .share-item-info {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2em;
+  display: grid;
+  gap: var(--space-xs);
   opacity: 0.85;
 }
 .share-legacy {
@@ -546,7 +545,7 @@ export default {
   gap: var(--space-xs);
   font-size: var(--font-xs);
   text-transform: capitalize;
-  padding: 0.1em 0.5em;
+  padding: var(--badge-padding);
   border-radius: var(--radius-full);
   background: var(--color-bg-hover);
 }
@@ -583,10 +582,10 @@ export default {
   width: auto;
   margin: 0;
 }
-@media (max-width: 600px) {
+@media (max-width: 37.5em) {
   .share-item {
-    flex-direction: column;
-    align-items: flex-start;
+    grid-template-columns: 1fr;
+    align-items: start;
   }
   .share-create {
     flex-direction: column;

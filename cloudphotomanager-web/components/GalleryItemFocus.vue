@@ -1507,7 +1507,7 @@ export default {
   width: 2.2em;
   height: 2.2em;
   background: transparent;
-  border: 1px solid rgba(170, 170, 255, 0.25);
+  border: 1px solid var(--color-accent-border);
   border-radius: var(--radius-md);
   color: var(--color-accent);
   cursor: pointer;
@@ -1517,7 +1517,7 @@ export default {
   gap: 0.05em;
 }
 .action-menu-trigger:hover:not(:disabled) {
-  background: rgba(170, 170, 255, 0.15);
+  background: var(--color-accent-bg-hover);
 }
 .action-menu-trigger:disabled {
   opacity: 0.25;
@@ -1533,10 +1533,10 @@ export default {
   gap: var(--space-xs);
   padding: var(--space-xs);
   border-radius: var(--radius-md);
-  border: 1px solid rgba(170, 170, 255, 0.25);
-  background: rgba(20, 20, 40, 0.95);
+  border: 1px solid var(--color-accent-border);
+  background: var(--color-accent-bg-strong);
   backdrop-filter: blur(6px);
-  box-shadow: 0 0.3em 1.2em rgba(0, 0, 0, 0.35);
+  box-shadow: 0 0.3em 1.2em var(--color-shadow-xl);
 }
 .action-menu-item {
   width: 100%;
@@ -1550,7 +1550,7 @@ export default {
   cursor: pointer;
 }
 .action-menu-item:hover {
-  background: rgba(170, 170, 255, 0.15);
+  background: var(--color-accent-bg-hover);
   color: var(--color-text-inverse);
 }
 .action-menu-item-danger:hover {
@@ -1584,7 +1584,7 @@ export default {
   white-space: nowrap;
 }
 .action-btn:hover:not(:disabled) {
-  background: rgba(170, 170, 255, 0.15);
+  background: var(--color-accent-bg-hover);
   color: var(--color-text-inverse);
 }
 .action-btn:disabled {
@@ -1598,7 +1598,7 @@ export default {
 .action-bar-divider {
   width: 1px;
   height: 1.4em;
-  background: rgba(170, 170, 255, 0.2);
+  background: var(--color-accent-bg-active);
   margin: 0 var(--space-xs);
 }
 .animate-media-out-left {
@@ -1696,7 +1696,7 @@ export default {
   z-index: 2;
 }
 .media-unavailable i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 .media-unavailable p {
   margin: 0;
@@ -1767,7 +1767,7 @@ export default {
 }
 .media-overlay-download:hover,
 .media-overlay-download:focus-visible {
-  background: rgba(170, 170, 255, 0.15);
+  background: var(--color-accent-bg-hover);
   color: var(--color-text-inverse);
 }
 .slideshow-controls {
@@ -1780,7 +1780,7 @@ export default {
   font-size: var(--font-base);
 }
 .slideshow-toggle-active {
-  background: rgba(170, 170, 255, 0.2);
+  background: var(--color-accent-bg-active);
 }
 .slideshow-status {
   font-size: var(--font-sm);
