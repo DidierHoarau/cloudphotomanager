@@ -2,13 +2,11 @@ import { Span } from "@opentelemetry/sdk-trace";
 import { SqlDbUtilsQuerySQL } from "@devopsplaybook.io/common-utils";
 import { SearchListingCacheGet } from "../utils-std-ts/SearchListingCache";
 import { File } from "../model/File";
-import { Folder } from "../model/Folder";
-import { AnalysisDuplicate } from "../model/AnalysisDuplicate";
 import {
   FILE_MEDIA_TYPE_EXTENSIONS,
   FileMediaType,
 } from "../model/FileMediaType";
-import { FolderDataGet, FolderDataListForAccount } from "../folders/FolderData";
+import { FolderDataGet } from "../folders/FolderData";
 import { OTelTracer } from "../OTelContext";
 import { SqlEscapeLike } from "../utils-std-ts/SqlLike";
 import { PlaceLabel } from "../geo/PlaceGeocoder";
@@ -24,10 +22,6 @@ import {
 // Upper bound on rows returned by a single search request; clients browse
 // beyond it with `offset` pagination (the response says how many match).
 export const SEARCH_MAX_RESULTS = 5000;
-// Duplicate listing caps: number of duplicate groups (distinct hashes) and
-// total rows returned.
-export const DUPLICATES_MAX_GROUPS = 500;
-export const DUPLICATES_MAX_ROWS = 10000;
 // Maximum number of distinct labels / places returned by the listings.
 export const SEARCH_LABELS_MAX = 500;
 export const SEARCH_PLACES_MAX = 500;
@@ -255,71 +249,6 @@ async function BuildSearchConditions(
     params.push(...geo.params);
   }
   return { sql, params, forceEmpty };
-}
-
-export async function SearchDataListAccountDuplicates(
-  context: Span,
-  accountId: string,
-  permittedFolderIds: string[] | null = null,
-): Promise<AnalysisDuplicate[]> {
-  const span = OTelTracer().startSpan(
-    "SearchDataListAccountDuplicates",
-    context,
-  );
-  const folderFilterSql =
-    permittedFolderIds === null
-      ? ""
-      : " AND folderId IN (SELECT value FROM json_each(?)) ";
-  const trashedCondition = " AND COALESCE(trashed, 0) = 0 ";
-  const params: any[] = [accountId];
-  if (permittedFolderIds !== null) {
-    params.push(JSON.stringify(permittedFolderIds));
-  }
-  params.push(accountId);
-  if (permittedFolderIds !== null) {
-    params.push(JSON.stringify(permittedFolderIds));
-  }
-  params.push(DUPLICATES_MAX_GROUPS, DUPLICATES_MAX_ROWS);
-  const rawData = await SqlDbUtilsQuerySQL(
-    span,
-    "SELECT * " +
-      " FROM files " +
-      " WHERE accountId = ? AND hash IS NOT NULL AND hash != '' " +
-      folderFilterSql +
-      trashedCondition +
-      " AND hash IN " +
-      " ( SELECT hash FROM files WHERE accountId = ? AND hash IS NOT NULL AND hash != '' " +
-      folderFilterSql +
-      trashedCondition +
-      " GROUP BY hash HAVING count(*) > 1 ORDER BY hash LIMIT ?) " +
-      " ORDER BY hash, id LIMIT ? ",
-    params,
-  );
-  const analysis: AnalysisDuplicate[] = [];
-  let currentAnalysisDuplicate: AnalysisDuplicate = null;
-  const knownFolders = await FolderDataListForAccount(span, accountId);
-  const folderById = new Map(knownFolders.map((folder) => [folder.id, folder]));
-  for (const fileRaw of rawData) {
-    const file = fromRaw(fileRaw);
-    if (
-      !currentAnalysisDuplicate ||
-      currentAnalysisDuplicate.hash !== file.hash
-    ) {
-      currentAnalysisDuplicate = {
-        accountId: file.accountId,
-        hash: file.hash,
-        files: [],
-        folders: [],
-      };
-      analysis.push(currentAnalysisDuplicate);
-    }
-    currentAnalysisDuplicate.files.push(file);
-    currentAnalysisDuplicate.folders.push(
-      folderById.get(file.folderId) as Folder,
-    );
-  }
-  span.end();
-  return analysis;
 }
 
 export async function SearchDataListFiles(

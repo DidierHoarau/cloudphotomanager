@@ -24,6 +24,7 @@ import {
 } from "./OneDriveFileOperations";
 import { OTelLogger, OTelTracer } from "../../OTelContext";
 import { AccountDataUpdateTokens } from "../AccountData";
+import { GRAPH_REQUEST_TIMEOUT_MS, graphGetJson } from "./OneDriveGraph";
 
 const logger = OTelLogger().createModuleLogger("OneDriveAccount");
 const TOKEN_ENDPOINT =
@@ -56,29 +57,31 @@ export class OneDriveAccount implements Account {
     };
   }
 
-  public async updateFileMetadata(context: Span, file: File): Promise<void> {
+  public async updateFileMetadata(
+    context: Span,
+    file: File,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const span = OTelTracer().startSpan(
       "OneDriveAccount_updateFileMetadata",
       context,
     );
-    const info = (
-      await axios.get(
+    try {
+      const info = await graphGetJson(
         `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}`,
-        {
-          headers: {
-            Authorization: `Bearer ${await this.getToken(context)}`,
-          },
-        },
-      )
-    ).data;
-    if (info.photo) {
-      file.dateSync = new Date();
-      file.dateUpdated = new Date(info.lastModifiedDateTime);
-      file.dateMedia = new Date(info.photo.takenDateTime);
-      file.metadata = { photo: info.photo, image: info.image };
-      file.hash = info.file.hashes.sha256Hash;
+        await this.getToken(context),
+        signal,
+      );
+      if (info.photo) {
+        file.dateSync = new Date();
+        file.dateUpdated = new Date(info.lastModifiedDateTime);
+        file.dateMedia = new Date(info.photo.takenDateTime);
+        file.metadata = { photo: info.photo, image: info.image };
+        file.hash = info.file.hashes.sha256Hash;
+      }
+    } finally {
+      span.end();
     }
-    span.end();
   }
 
   public async validate(context: Span): Promise<boolean> {
@@ -91,7 +94,7 @@ export class OneDriveAccount implements Account {
     params.append("code", this.accountDefinition.infoPrivate.authCode);
     params.append("grant_type", "authorization_code");
     await axios
-      .post(TOKEN_ENDPOINT, params)
+      .post(TOKEN_ENDPOINT, params, { timeout: GRAPH_REQUEST_TIMEOUT_MS })
       .then((res) => {
         if (res.data.access_token) {
           this.accountDefinition.infoPrivate.accessToken =
@@ -138,7 +141,9 @@ export class OneDriveAccount implements Account {
       params.append("client_secret", process.env.ONEDRIVE_CLIENT_SECRET);
       params.append("refresh_token", refreshToken);
       params.append("grant_type", "refresh_token");
-      const res = await axios.post(TOKEN_ENDPOINT, params);
+      const res = await axios.post(TOKEN_ENDPOINT, params, {
+        timeout: GRAPH_REQUEST_TIMEOUT_MS,
+      });
       if (!res.data?.access_token) {
         throw new Error("OneDrive token refresh returned no access token");
       }
@@ -210,6 +215,7 @@ export class OneDriveAccount implements Account {
     file: File,
     destinationFolderpath: string,
     destinationFilename: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     await OneDriveFileOperationsDownloadFile(
       context,
@@ -217,6 +223,7 @@ export class OneDriveAccount implements Account {
       file,
       destinationFolderpath,
       destinationFilename,
+      signal,
     );
   }
 
@@ -234,6 +241,7 @@ export class OneDriveAccount implements Account {
     file: File,
     folderpath: string,
     filename: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     await OneDriveFileOperationsDownloadThumbnail(
       context,
@@ -241,6 +249,7 @@ export class OneDriveAccount implements Account {
       file,
       folderpath,
       filename,
+      signal,
     );
   }
 
@@ -248,17 +257,23 @@ export class OneDriveAccount implements Account {
     context: Span,
     file: File,
     folderpathDestination: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     await OneDriveFileOperationsMoveFile(
       context,
       this,
       file,
       folderpathDestination,
+      signal,
     );
   }
 
-  public async deleteFile(context: Span, file: File): Promise<void> {
-    await OneDriveFileOperationsDeleteFile(context, this, file);
+  public async deleteFile(
+    context: Span,
+    file: File,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await OneDriveFileOperationsDeleteFile(context, this, file, signal);
   }
 
   public async getFolder(
@@ -291,20 +306,42 @@ export class OneDriveAccount implements Account {
     );
   }
 
-  public async deleteFolder(context: Span, folder: Folder): Promise<void> {
-    await OneDriveFileOperationsDeleteFolder(context, this, folder);
+  public async deleteFolder(
+    context: Span,
+    folder: Folder,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await OneDriveFileOperationsDeleteFolder(context, this, folder, signal);
   }
 
   public async renameFolder(
     context: Span,
     folder: Folder,
     newName: string,
+    signal?: AbortSignal,
   ): Promise<void> {
-    await OneDriveFileOperationsRenameFolder(context, this, folder, newName);
+    await OneDriveFileOperationsRenameFolder(
+      context,
+      this,
+      folder,
+      newName,
+      signal,
+    );
   }
 
-  async renameFile(context: Span, file: File, filename: string): Promise<void> {
-    await OneDriveFileOperationsRenameFile(context, this, file, filename);
+  async renameFile(
+    context: Span,
+    file: File,
+    filename: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await OneDriveFileOperationsRenameFile(
+      context,
+      this,
+      file,
+      filename,
+      signal,
+    );
   }
 
   public folderToDecodedRelative(absolutePath: string): string {

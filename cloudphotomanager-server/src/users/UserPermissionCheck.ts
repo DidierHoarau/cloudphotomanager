@@ -1,8 +1,9 @@
 import { Span } from "@opentelemetry/sdk-trace";
-import { FolderDataGet, FolderDataListForAccount } from "../folders/FolderData";
+import { FolderDataListForAccount } from "../folders/FolderData";
 import { Folder } from "../model/Folder";
 import { OTelTracer } from "../OTelContext";
 import { UserPermissionDataGetForUser } from "./UserPermissionData";
+import { SqlDbUtilsQuerySQL } from "@devopsplaybook.io/common-utils";
 
 export interface UserPermissionFolderRef {
   id: string;
@@ -40,8 +41,23 @@ export async function UserPermissionContextGet(
     if (result.isAdmin) {
       return result;
     }
-    for (const folderPermission of userPermissions.info.folders || []) {
-      const folder = await FolderDataGet(span, folderPermission.folderId);
+    const folderPermissions = userPermissions.info.folders || [];
+    const folderIds = folderPermissions
+      .map((entry: any) => entry.folderId)
+      .filter((id: any) => typeof id === "string" && id.length > 0);
+    const foldersById = new Map<string, any>();
+    if (folderIds.length > 0) {
+      const rows = await SqlDbUtilsQuerySQL(
+        span,
+        "SELECT id, accountId, folderpath FROM folders WHERE id IN (SELECT value FROM json_each(?))",
+        [JSON.stringify(Array.from(new Set(folderIds)))],
+      );
+      for (const row of rows) {
+        foldersById.set(row.id, row);
+      }
+    }
+    for (const folderPermission of folderPermissions) {
+      const folder = foldersById.get(folderPermission.folderId);
       if (folder) {
         result.grants.push({
           folderId: folder.id,

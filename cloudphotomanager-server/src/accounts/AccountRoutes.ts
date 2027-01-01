@@ -16,7 +16,10 @@ import {
   AccountDataList,
   AccountDataUpdate,
 } from "./AccountData";
-import { AccountFactoryGetAccountFromDefinition } from "./AccountFactory";
+import {
+  AccountFactoryGetAccountCapabilities,
+  AccountFactoryGetAccountFromDefinition,
+} from "./AccountFactory";
 
 const logger = OTelLogger().createModuleLogger("AccountRoutes");
 
@@ -77,10 +80,7 @@ async function AccountCapabilitiesForDefinition(
   accountDefinition: AccountDefinition,
 ): Promise<AccountCapabilities> {
   try {
-    const account = await AccountFactoryGetAccountFromDefinition(
-      accountDefinition,
-    );
-    return account.getCapabilities();
+    return await AccountFactoryGetAccountCapabilities(accountDefinition);
   } catch (err) {
     logger.error("Error Getting Account Capabilities", err, span);
     return CAPABILITIES_NONE;

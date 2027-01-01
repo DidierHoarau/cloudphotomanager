@@ -1,5 +1,6 @@
 import { find } from "lodash";
 import { Account } from "../model/Account";
+import { AccountCapabilities } from "../model/AccountCapabilities";
 import { AccountDefinition } from "../model/AccountDefinition";
 import { OTelTracer } from "../OTelContext";
 import { AccountDataGet } from "./AccountData";
@@ -8,6 +9,7 @@ import { LocalAccount } from "./localDrive/LocalDriveAccount";
 import { OneDriveAccount } from "./oneDrive/OneDriveAccount";
 
 const accounts: any[] = [];
+const accountCapabilities = new Map<string, AccountCapabilities>();
 
 // Drops the cached account implementation after an account was added,
 // updated or deleted, so it is rebuilt from the database on next use.
@@ -16,6 +18,25 @@ export function AccountFactoryInvalidate(accountId: string): void {
   if (index >= 0) {
     accounts.splice(index, 1);
   }
+  accountCapabilities.delete(accountId);
+}
+
+export async function AccountFactoryGetAccountCapabilities(
+  accountDefinition: AccountDefinition
+): Promise<AccountCapabilities> {
+  const accountId = accountDefinition?.id;
+  if (accountId) {
+    const cached = accountCapabilities.get(accountId);
+    if (cached) {
+      return cached;
+    }
+  }
+  const account = await AccountFactoryGetAccountFromDefinition(accountDefinition);
+  const capabilities = account.getCapabilities();
+  if (accountId) {
+    accountCapabilities.set(accountId, capabilities);
+  }
+  return capabilities;
 }
 
 export async function AccountFactoryGetAccountFromDefinition(

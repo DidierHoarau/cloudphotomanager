@@ -53,6 +53,32 @@ export async function FileDataGet(context: Span, id: string): Promise<File> {
   }
 }
 
+export async function FileDataGetByIds(
+  context: Span,
+  ids: string[],
+): Promise<Map<string, File>> {
+  const span = OTelTracer().startSpan("FileDataGetByIds", context);
+  try {
+    const files = new Map<string, File>();
+    const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return files;
+    }
+    const rawData = await SqlDbUtilsQuerySQL(
+      span,
+      "SELECT * FROM files WHERE id IN (SELECT value FROM json_each(?))",
+      [JSON.stringify(uniqueIds)],
+    );
+    for (const fileRaw of rawData) {
+      const file = FileDataFromRaw(fileRaw);
+      files.set(file.id, file);
+    }
+    return files;
+  } finally {
+    span.end();
+  }
+}
+
 export async function FileDataListForAccount(
   context: Span,
   accountId: string,

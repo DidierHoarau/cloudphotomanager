@@ -86,6 +86,73 @@ describe("AccountFactory", () => {
     expect(after).not.toBe(before);
   });
 
+  it("caches capabilities per account and invalidates them on changes", async () => {
+    const capabilitiesSpy = jest.spyOn(LocalAccount.prototype, "getCapabilities");
+    try {
+      const accountDefinition = makeAccountDefinition("factory-caps");
+      await accountData.AccountDataAdd(span, accountDefinition);
+      capabilitiesSpy.mockClear();
+
+      const first =
+        await accountFactory.AccountFactoryGetAccountCapabilities(
+          accountDefinition,
+        );
+      const second =
+        await accountFactory.AccountFactoryGetAccountCapabilities(
+          accountDefinition,
+        );
+      expect(second).toBe(first);
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(1);
+      expect(first).toEqual({
+        downloadFileOriginal: true,
+        downloadPhotoThumbnail: false,
+        downloadPhotoPreview: false,
+        downloadVideoThumbnail: false,
+        downloadVideoPreview: false,
+      });
+
+      accountDefinition.name = "factory-caps-updated";
+      await accountData.AccountDataUpdate(span, accountDefinition);
+      const third =
+        await accountFactory.AccountFactoryGetAccountCapabilities(
+          accountDefinition,
+        );
+      expect(third).not.toBe(first);
+      expect(third).toEqual(first);
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(2);
+
+      await accountData.AccountDataDelete(span, accountDefinition.id);
+      const fourth =
+        await accountFactory.AccountFactoryGetAccountCapabilities(
+          accountDefinition,
+        );
+      expect(fourth).not.toBe(third);
+      expect(fourth).toEqual(first);
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(3);
+
+      accountFactory.AccountFactoryInvalidate(accountDefinition.id);
+      const fifth =
+        await accountFactory.AccountFactoryGetAccountCapabilities(
+          accountDefinition,
+        );
+      expect(fifth).not.toBe(fourth);
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(4);
+
+      // Definitions without an id (e.g. validation probes) are not cached.
+      const transient = makeAccountDefinition("factory-caps-transient");
+      (transient as any).id = undefined;
+      const transientFirst =
+        await accountFactory.AccountFactoryGetAccountCapabilities(transient);
+      const transientSecond =
+        await accountFactory.AccountFactoryGetAccountCapabilities(transient);
+      expect(transientSecond).not.toBe(transientFirst);
+      expect(transientFirst).toEqual(first);
+      expect(capabilitiesSpy).toHaveBeenCalledTimes(6);
+    } finally {
+      capabilitiesSpy.mockRestore();
+    }
+  });
+
   it("drops the cached implementation when the account is deleted", async () => {
     const accountDefinition = makeAccountDefinition("to-delete");
     await accountData.AccountDataAdd(span, accountDefinition);

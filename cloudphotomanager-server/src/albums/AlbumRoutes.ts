@@ -5,13 +5,12 @@ import { Album, ALBUM_MAX_ITEMS } from "../model/Album";
 import { File } from "../model/File";
 import { AuthGetUserSession, AuthIsAdmin } from "../users/Auth";
 import {
+  UserPermissionContext,
   UserPermissionContextFolderIdsGet,
-  UserPermissionContextFolderIsPermitted,
   UserPermissionContextGet,
 } from "../users/UserPermissionCheck";
 import { UserSession } from "../model/UserSession";
-import { FileDataGet } from "../files/FileData";
-import { FolderDataGet } from "../folders/FolderData";
+import { FileDataGet, FileDataGetByIds } from "../files/FileData";
 import { MediaUrlsAttachForUser } from "../media/MediaUrls";
 import { PaginationParse } from "../utils-std-ts/Pagination";
 import {
@@ -59,20 +58,24 @@ function AlbumFileIdListValidate(fileIds: unknown): string[] | null {
   return fileIds as string[];
 }
 
-async function PermittedFolderIdsFor(
+async function AlbumPermissionScopeFor(
   span: any,
   userSession: UserSession,
   accountId: string,
-): Promise<string[] | null> {
+): Promise<{
+  permissionContext: UserPermissionContext;
+  permittedFolderIds: string[] | null;
+}> {
   const permissionContext = await UserPermissionContextGet(
     span,
     userSession.userId,
   );
-  return UserPermissionContextFolderIdsGet(
+  const permittedFolderIds = await UserPermissionContextFolderIdsGet(
     span,
     permissionContext,
     accountId,
   );
+  return { permissionContext, permittedFolderIds };
 }
 
 async function AlbumVisibleFor(
@@ -139,7 +142,7 @@ export class AlbumRoutes {
       if (!userSession.isAuthenticated) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      const permittedFolderIds = await PermittedFolderIdsFor(
+      const { permittedFolderIds } = await AlbumPermissionScopeFor(
         span,
         userSession,
         req.params.accountId,
@@ -182,7 +185,7 @@ export class AlbumRoutes {
       } catch {
         return res.status(404).send({ error: "Account Not Found" });
       }
-      const permittedFolderIds = await PermittedFolderIdsFor(
+      const { permittedFolderIds } = await AlbumPermissionScopeFor(
         span,
         userSession,
         req.params.accountId,
@@ -218,7 +221,7 @@ export class AlbumRoutes {
       if (!album || album.accountId !== req.params.accountId) {
         return res.status(404).send({ error: "Album Not Found" });
       }
-      const permittedFolderIds = await PermittedFolderIdsFor(
+      const { permittedFolderIds } = await AlbumPermissionScopeFor(
         span,
         userSession,
         req.params.accountId,
@@ -257,7 +260,7 @@ export class AlbumRoutes {
       if (!album || album.accountId !== req.params.accountId) {
         return res.status(404).send({ error: "Album Not Found" });
       }
-      const permittedFolderIds = await PermittedFolderIdsFor(
+      const { permittedFolderIds } = await AlbumPermissionScopeFor(
         span,
         userSession,
         req.params.accountId,
@@ -294,13 +297,7 @@ export class AlbumRoutes {
             file &&
             file.accountId === album.accountId &&
             !file.trashed &&
-            (await AlbumFilePermitted(
-              span,
-              album,
-              file,
-              userSession,
-              permittedFolderIds,
-            ));
+            AlbumFilePermitted(file, userSession, permittedFolderIds);
           if (!permitted) {
             return res
               .status(400)
@@ -374,7 +371,7 @@ export class AlbumRoutes {
       if (!album || album.accountId !== req.params.accountId) {
         return res.status(404).send({ error: "Album Not Found" });
       }
-      const permittedFolderIds = await PermittedFolderIdsFor(
+      const { permittedFolderIds } = await AlbumPermissionScopeFor(
         span,
         userSession,
         req.params.accountId,
@@ -425,7 +422,7 @@ export class AlbumRoutes {
       if (!album || album.accountId !== req.params.accountId) {
         return res.status(404).send({ error: "Album Not Found" });
       }
-      const permittedFolderIds = await PermittedFolderIdsFor(
+      const { permittedFolderIds } = await AlbumPermissionScopeFor(
         span,
         userSession,
         req.params.accountId,
@@ -440,19 +437,14 @@ export class AlbumRoutes {
       }
       // All-or-nothing: every id must be a live file of this account that the
       // editor may see.
+      const filesById = await FileDataGetByIds(span, fileIds);
       for (const fileId of fileIds) {
-        const file = await FileDataGet(span, fileId);
+        const file = filesById.get(fileId);
         const permitted =
           file &&
           file.accountId === album.accountId &&
           !file.trashed &&
-          (await AlbumFilePermitted(
-            span,
-            album,
-            file,
-            userSession,
-            permittedFolderIds,
-          ));
+          AlbumFilePermitted(file, userSession, permittedFolderIds);
         if (!permitted) {
           return res.status(403).send({ error: "Access Denied" });
         }
@@ -519,7 +511,7 @@ export class AlbumRoutes {
         if (!AlbumCanEdit(userSession, album)) {
           return res.status(403).send({ error: "Access Denied" });
         }
-        const permittedFolderIds = await PermittedFolderIdsFor(
+        const { permittedFolderIds } = await AlbumPermissionScopeFor(
           span,
           userSession,
           req.params.accountId,
@@ -544,30 +536,16 @@ export class AlbumRoutes {
   }
 }
 
-async function AlbumFilePermitted(
-  span: any,
-  album: Album,
+function AlbumFilePermitted(
   file: File,
   userSession: UserSession,
   permittedFolderIds: string[] | null,
-): Promise<boolean> {
+): boolean {
   if (AuthIsAdmin(userSession)) {
     return true;
   }
   if (permittedFolderIds === null) {
     return true;
   }
-  const folder = await FolderDataGet(span, file.folderId);
-  if (!folder || folder.accountId !== album.accountId) {
-    return false;
-  }
-  const permissionContext = await UserPermissionContextGet(
-    span,
-    userSession.userId,
-  );
-  return UserPermissionContextFolderIsPermitted(permissionContext, {
-    id: folder.id,
-    accountId: folder.accountId,
-    folderpath: folder.folderpath,
-  });
+  return permittedFolderIds.includes(file.folderId);
 }

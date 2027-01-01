@@ -58,6 +58,7 @@ export async function DetectMoveConflict(
   account: Account,
   file: File,
   targetFolderpath: string,
+  signal?: AbortSignal,
 ): Promise<MoveConflictError | null> {
   const span = OTelTracer().startSpan("DetectMoveConflict", context);
   try {
@@ -79,6 +80,7 @@ export async function DetectMoveConflict(
         span,
         account,
         targetFolderpath,
+        signal,
       );
     } catch (refreshErr) {
       logger.warn(
@@ -100,6 +102,7 @@ export async function DetectMoveConflict(
         file,
         targetFolder,
         targetFolderpath,
+        signal,
       );
       if (layerC) {
         return layerC;
@@ -169,10 +172,15 @@ async function refreshTargetFolderIndex(
   span: Span,
   account: Account,
   targetFolderpath: string,
+  signal?: AbortSignal,
 ): Promise<Folder | null> {
   let targetFolderCloud: Folder | null;
   try {
-    targetFolderCloud = await account.getFolderByPath(span, targetFolderpath);
+    targetFolderCloud = await account.getFolderByPath(
+      span,
+      targetFolderpath,
+      signal,
+    );
   } catch (err) {
     logger.warn(
       `refreshTargetFolderIndex: getFolderByPath("${targetFolderpath}") failed: ${(err as Error)?.message}`,
@@ -209,6 +217,7 @@ async function refreshTargetFolderIndex(
       account,
       targetFolderDb,
       SyncQueueItemPriority.INTERACTIVE,
+      signal,
     );
   } catch (err) {
     logger.warn(
@@ -230,11 +239,16 @@ async function checkCloudListing(
   file: File,
   targetFolder: Folder | null,
   targetFolderpath: string,
+  signal?: AbortSignal,
 ): Promise<MoveConflictError | null> {
   let folder = targetFolder;
   if (!folder) {
     try {
-      folder = await account.getFolderByPath(span, targetFolderpath);
+      folder = await account.getFolderByPath(
+        span,
+        targetFolderpath,
+        signal,
+      );
     } catch (err) {
       logger.warn(
         `checkCloudListing: getFolderByPath("${targetFolderpath}") failed: ${(err as Error)?.message}`,
@@ -249,7 +263,7 @@ async function checkCloudListing(
   if (folder.id === file.folderId) {
     return null;
   }
-  const cloudFiles = await account.listFilesInFolder(span, folder);
+  const cloudFiles = await account.listFilesInFolder(span, folder, signal);
   if (!cloudFiles || cloudFiles.length === 0) {
     return null;
   }

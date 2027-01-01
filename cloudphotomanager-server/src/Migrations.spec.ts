@@ -163,7 +163,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(20);
+    expect(dbVersion()).toBe(21);
     expect(existingIndexes().sort()).toEqual([...NEW_INDEXES].sort());
     const ftsTables = SqlDbUtilsQuerySQL(
       undefined,
@@ -213,6 +213,16 @@ describe("SQL migrations", () => {
       "files_accountId_place",
       "files_accountId_placeStatus",
     ]);
+    const geoColumns = SqlDbUtilsQuerySQL(
+      undefined,
+      "SELECT name FROM pragma_table_xinfo('files') WHERE name IN ('geoLat', 'geoLon') ORDER BY name",
+    ).map((row) => row.name);
+    expect(geoColumns).toEqual(["geoLat", "geoLon"]);
+    const geoIndexes = SqlDbUtilsQuerySQL(
+      undefined,
+      "SELECT name FROM sqlite_master WHERE type='index' AND name = 'files_accountId_geo'",
+    ).map((row) => row.name);
+    expect(geoIndexes).toEqual(["files_accountId_geo"]);
     const ignoreColumns = SqlDbUtilsQuerySQL(
       undefined,
       "SELECT name FROM pragma_table_info('duplicate_ignores')",
@@ -599,7 +609,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(20);
+    expect(dbVersion()).toBe(21);
 
     SqlDbUtilsExecSQL(
       undefined,
@@ -620,7 +630,7 @@ describe("SQL migrations", () => {
     );
     closeCurrentDb();
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(20);
+    expect(dbVersion()).toBe(21);
 
     const rows = SqlDbUtilsQuerySQL(
       undefined,
@@ -644,7 +654,7 @@ describe("SQL migrations", () => {
       await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
     }
     await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
-    expect(dbVersion()).toBe(20);
+    expect(dbVersion()).toBe(21);
 
     const tables = SqlDbUtilsQuerySQL(
       undefined,
@@ -770,6 +780,143 @@ describe("SQL migrations", () => {
       "users_login_codes_previous_code_hash",
       "users_login_codes_status_expires",
     ]);
+  });
+
+  it("init-0021 adds geo generated columns and index to a database that predates it", async () => {
+    const files = (await fs.readdir(realSqlDir)).filter((name) => {
+      const match = /^init-(\d+)\.sql$/.exec(name);
+      return match !== null && Number(match[1]) < 21;
+    });
+    for (const name of files.sort()) {
+      await fs.copy(path.join(realSqlDir, name), path.join(sqlDir, name));
+    }
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(20);
+
+    const now = new Date().toISOString();
+    const insertFile =
+      "INSERT INTO files " +
+      "(id, idCloud, accountId, folderId, filename, dateSync, dateUpdated, dateMedia, hash, info, metadata) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    const seed = (id: string, info: string) => {
+      SqlDbUtilsExecSQL(undefined, insertFile, [
+        id,
+        `/cloud/geo/${id}`,
+        "acct-geo",
+        "folder-1",
+        `${id}.jpg`,
+        now,
+        now,
+        now,
+        `hash-${id}`,
+        info,
+        "{}",
+      ]);
+    };
+    seed(
+      "geo-decimal",
+      JSON.stringify({
+        exif: { GPSInfo: { GPSLatitudeDecimal: 12.5, GPSLongitudeDecimal: -45.25 } },
+      }),
+    );
+    seed(
+      "geo-dms",
+      JSON.stringify({
+        exif: {
+          GPSInfo: {
+            GPSLatitude: [48, 51, 24],
+            GPSLatitudeRef: "N",
+            GPSLongitude: [2, 21, 7],
+            GPSLongitudeRef: "E",
+          },
+        },
+      }),
+    );
+    seed(
+      "geo-dms-sw",
+      JSON.stringify({
+        exif: {
+          GPSInfo: {
+            GPSLatitude: [33, 52, 8],
+            GPSLatitudeRef: "S",
+            GPSLongitude: [151, 12, 34],
+            GPSLongitudeRef: "W",
+          },
+        },
+      }),
+    );
+    seed("geo-missing", JSON.stringify({ exif: {} }));
+    seed(
+      "geo-partial",
+      JSON.stringify({
+        exif: { GPSInfo: { GPSLatitudeDecimal: 10 } },
+      }),
+    );
+    seed("geo-malformed", "{not json");
+    seed("geo-empty", "");
+    seed("geo-json-null", "null");
+
+    closeCurrentDb();
+    await fs.copy(
+      path.join(realSqlDir, "init-0021.sql"),
+      path.join(sqlDir, "init-0021.sql"),
+    );
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(21);
+
+    const rows = SqlDbUtilsQuerySQL(
+      undefined,
+      "SELECT id, geoLat, geoLon FROM files ORDER BY id",
+    );
+    const byId = new Map(rows.map((row: any) => [row.id, row]));
+    expect(byId.get("geo-decimal").geoLat).toBeCloseTo(12.5);
+    expect(byId.get("geo-decimal").geoLon).toBeCloseTo(-45.25);
+    expect(byId.get("geo-dms").geoLat).toBeCloseTo(48 + 51 / 60 + 24 / 3600);
+    expect(byId.get("geo-dms").geoLon).toBeCloseTo(2 + 21 / 60 + 7 / 3600);
+    expect(byId.get("geo-dms-sw").geoLat).toBeCloseTo(
+      -(33 + 52 / 60 + 8 / 3600),
+    );
+    expect(byId.get("geo-dms-sw").geoLon).toBeCloseTo(
+      -(151 + 12 / 60 + 34 / 3600),
+    );
+    for (const id of [
+      "geo-missing",
+      "geo-partial",
+      "geo-malformed",
+      "geo-empty",
+      "geo-json-null",
+    ]) {
+      expect(byId.get(id).geoLat).toBeNull();
+      expect(byId.get(id).geoLon).toBeNull();
+    }
+
+    expect(
+      SqlDbUtilsQuerySQL(
+        undefined,
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='files_accountId_geo'",
+      ).map((row) => row.name),
+    ).toEqual(["files_accountId_geo"]);
+
+    const planRows = SqlDbUtilsQuerySQL(
+      undefined,
+      "EXPLAIN QUERY PLAN SELECT id FROM files WHERE accountId = ? AND geoLat BETWEEN ? AND ? AND geoLon BETWEEN ? AND ?",
+      ["acct-geo", -90, 90, -180, 180],
+    );
+    const detail = planRows.map((row: any) => row.detail).join(" | ");
+    expect(detail).toContain("files_accountId_geo");
+
+    const appliedLogBefore = SqlDbUtilsQuerySQL(
+      undefined,
+      "SELECT COUNT(*) as count FROM metadata WHERE type='db_version'",
+    );
+    closeCurrentDb();
+    await SqlDbUtilsInit(span, { DATA_DIR: dataDir }, sqlDir);
+    expect(dbVersion()).toBe(21);
+    const appliedLogAfter = SqlDbUtilsQuerySQL(
+      undefined,
+      "SELECT COUNT(*) as count FROM metadata WHERE type='db_version'",
+    );
+    expect(appliedLogAfter[0].count).toBe(appliedLogBefore[0].count);
   });
 
   it("init-0018 builds the FTS index over existing rows and keeps it in sync", async () => {

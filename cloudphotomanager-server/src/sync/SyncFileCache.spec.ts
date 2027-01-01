@@ -620,6 +620,96 @@ describe("SyncFileCache poison-file retry loop", () => {
     expect(rowsForFile(file.id)).toHaveLength(0);
   });
 
+  it("checks every file in a folder and queues missing previews before resolving", async () => {
+    const accountDefinition = await createAccount("acct-folder-check");
+    const folder = await createFolder(accountDefinition.id, "photos-folder-check");
+    const account =
+      await accountFactory.AccountFactoryGetAccountImplementation(
+        accountDefinition.id,
+      );
+    jest.spyOn(account, "getCapabilities").mockReturnValue({
+      downloadFileOriginal: true,
+      downloadPhotoThumbnail: true,
+      downloadPhotoPreview: true,
+      downloadVideoThumbnail: true,
+      downloadVideoPreview: true,
+    });
+    let releaseDownloads: () => void = () => undefined;
+    const downloadGate = new Promise<void>((resolve) => {
+      releaseDownloads = resolve;
+    });
+    jest.spyOn(account, "downloadFile").mockImplementation(() => downloadGate);
+    jest
+      .spyOn(account, "downloadThumbnail")
+      .mockImplementation(() => downloadGate);
+
+    const missingCacheFile = await createImageFile(
+      accountDefinition.id,
+      folder,
+      "missing-cache.jpg",
+      true,
+    );
+    const emptyCacheFile = await createImageFile(
+      accountDefinition.id,
+      folder,
+      "empty-cache.jpg",
+      true,
+    );
+    const corruptFile = await createImageFile(
+      accountDefinition.id,
+      folder,
+      "corrupt-folder.jpg",
+      true,
+    );
+    const emptyCacheDir = await fileData.FileDataGetFileCacheDir(
+      span,
+      accountDefinition.id,
+      emptyCacheFile.id,
+    );
+    await fs.ensureDir(emptyCacheDir);
+    const corruptCacheDir = await fileData.FileDataGetFileCacheDir(
+      span,
+      accountDefinition.id,
+      corruptFile.id,
+    );
+    await fs.ensureDir(corruptCacheDir);
+    await fs.writeFile(
+      path.join(corruptCacheDir, "corrupt.marker"),
+      "VipsJpeg: premature end of JPEG image",
+    );
+
+    try {
+      await syncFileCache.SyncFileCacheCheckFolder(span, account, folder);
+
+      const missingCacheRows = rowsForFile(missingCacheFile.id);
+      expect(
+        missingCacheRows.some((row) => row.functionName === "syncThumbnail"),
+      ).toBe(true);
+      expect(
+        missingCacheRows.some((row) => row.functionName === "syncPhotoFromFull"),
+      ).toBe(true);
+
+      const emptyCacheRows = rowsForFile(emptyCacheFile.id);
+      expect(
+        emptyCacheRows.some((row) => row.functionName === "syncThumbnail"),
+      ).toBe(true);
+      expect(
+        emptyCacheRows.some((row) => row.functionName === "syncPhotoFromFull"),
+      ).toBe(true);
+
+      expect(rowsForFile(corruptFile.id)).toHaveLength(0);
+    } finally {
+      releaseDownloads();
+    }
+
+    await waitUntil(
+      "folder check queue ops drained",
+      () =>
+        rowsForFile(missingCacheFile.id).length === 0 &&
+        rowsForFile(emptyCacheFile.id).length === 0,
+    );
+  }, 20000);
+
   it("clears a gone tombstone after a successful sync", async () => {
     const accountDefinition = await createAccount("acct-gone-ok");
     const folder = await createFolder(accountDefinition.id, "photos-gone-ok");
@@ -847,6 +937,53 @@ describe("SyncFileCache poison-file retry loop", () => {
     } finally {
       executeFileMock.mockRestore();
     }
+  }, 20000);
+
+  it("forwards the provided AbortSignal to downloadFile and downloadThumbnail", async () => {
+    const accountDefinition = await createAccount("acct-forward-signal");
+    const folder = await createFolder(
+      accountDefinition.id,
+      "photos-forward-signal",
+    );
+    const photoFile = await createImageFile(
+      accountDefinition.id,
+      folder,
+      "signal-photo.jpg",
+      true,
+    );
+    const thumbnailFile = await createImageFile(
+      accountDefinition.id,
+      folder,
+      "signal-thumb.jpg",
+      true,
+    );
+    const account =
+      await accountFactory.AccountFactoryGetAccountImplementation(
+        accountDefinition.id,
+      );
+    const controller = new AbortController();
+
+    const downloadFileSpy = jest
+      .spyOn(account, "downloadFile")
+      .mockRejectedValue(new Error("stop photo download"));
+    await expect(
+      syncFileCache.syncPhotoFromFull(account, photoFile, controller.signal),
+    ).rejects.toThrow("syncPhotoFromFull Failed");
+    expect(downloadFileSpy).toHaveBeenCalledTimes(1);
+    expect(downloadFileSpy.mock.calls[0][4]).toBe(controller.signal);
+
+    const downloadThumbnailSpy = jest
+      .spyOn(account, "downloadThumbnail")
+      .mockRejectedValue(new Error("stop thumbnail download"));
+    await expect(
+      syncFileCache.syncThumbnail(
+        account,
+        thumbnailFile,
+        controller.signal,
+      ),
+    ).rejects.toThrow("syncThumbnail Failed");
+    expect(downloadThumbnailSpy).toHaveBeenCalledTimes(1);
+    expect(downloadThumbnailSpy.mock.calls[0][4]).toBe(controller.signal);
   }, 20000);
 
   // Shell-injection regression tests: a hostile filename must reach the

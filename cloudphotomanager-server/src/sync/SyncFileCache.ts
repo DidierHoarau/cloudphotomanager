@@ -1,6 +1,7 @@
 import { Span } from "@opentelemetry/sdk-trace";
 import * as exifr from "exifr";
 import * as fs from "fs-extra";
+import { promises as fsp } from "fs";
 import * as path from "path";
 import sharp from "sharp";
 import { AnalysisImagesGetLabels, AnalysisImagesIsModelError } from "../analysis/AnalysisImages";
@@ -106,7 +107,7 @@ export async function SyncFileCacheCheckFolder(
     folder.id,
   );
   for (const file of files) {
-    SyncFileCacheCheckFile(span, account, file);
+    await SyncFileCacheCheckFile(span, account, file);
   }
   span.end();
 }
@@ -211,7 +212,17 @@ export async function SyncFileCacheCheckFile(
     account.getAccountDefinition().id,
     file.id,
   );
-  if (fs.existsSync(`${cacheDir}/corrupt.marker`)) {
+  let cacheEntries: Set<string>;
+  try {
+    cacheEntries = new Set(await fs.readdir(cacheDir));
+  } catch (err: any) {
+    if (err?.code === "ENOENT") {
+      cacheEntries = new Set();
+    } else {
+      throw err;
+    }
+  }
+  if (cacheEntries.has("corrupt.marker")) {
     // The image content was detected as corrupt: no recurring re-queues (the
     // warn was logged once when the marker was written). A manual rebuild of
     // the cache removes the marker and restores retries.
@@ -222,9 +233,9 @@ export async function SyncFileCacheCheckFile(
     File.getMediaType(file.filename) === FileMediaType.image ||
     File.getMediaType(file.filename) === FileMediaType.imageRaw;
   const isVideo = File.getMediaType(file.filename) === FileMediaType.video;
-  const hasThumbnail = fs.existsSync(`${cacheDir}/thumbnail.webp`);
-  const hasImagePreview = fs.existsSync(`${cacheDir}/preview.webp`);
-  const hasVideoPreview = fs.existsSync(`${cacheDir}/preview.mp4`);
+  const hasThumbnail = cacheEntries.has("thumbnail.webp");
+  const hasImagePreview = cacheEntries.has("preview.webp");
+  const hasVideoPreview = cacheEntries.has("preview.mp4");
   const accountCapabilities = account.getCapabilities();
 
   if (
@@ -373,12 +384,12 @@ function isCorruptImageError(err: unknown): boolean {
 // HEIC/HEIF content behind a non-HEIC extension (e.g. Samsung MVIMG_*.jpg)
 // must not reach sharp's bundled libheif (SIGSEGV risk); such files are
 // converted through ImageMagick (system libheif) instead.
-function isHeicContentFile(filePath: string): boolean {
+async function isHeicContentFile(filePath: string): Promise<boolean> {
+  let handle: fsp.FileHandle | null = null;
   try {
-    const fd = fs.openSync(filePath, "r");
+    handle = await fsp.open(filePath, "r");
     const buf = Buffer.alloc(12);
-    fs.readSync(fd, buf, 0, 12, 0);
-    fs.closeSync(fd);
+    await handle.read(buf, 0, 12, 0);
     const brand = buf.toString("ascii", 4, 12);
     return (
       brand.startsWith("ftyp") &&
@@ -387,6 +398,8 @@ function isHeicContentFile(filePath: string): boolean {
   } catch {
     // If we can't read the file, proceed and let sharp handle it
     return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
 }
 
@@ -414,13 +427,13 @@ async function generateThumbnailWhenCloudThumbnailUnavailable(
     `Thumbnail unavailable from cloud for ${account.getAccountDefinition().id} ${file.id} : ${file.filename}; generating from the full file`,
     span,
   );
-  await account.downloadFile(span, file, tmpDir, tmpFileName);
+  await account.downloadFile(span, file, tmpDir, tmpFileName, signal);
   const fullPath = `${tmpDir}/${tmpFileName}`;
   let sourcePath = fullPath;
   // Probe the DOWNLOADED path: this is the only place the original bytes
   // exist, and converting HEIC/HEIF content through ImageMagick (system
   // libheif) keeps it away from sharp's bundled libheif (SIGSEGV risk).
-  if (isHeicContentFile(fullPath)) {
+  if (await isHeicContentFile(fullPath)) {
     await SystemCommand.executeFile(
       `${config.TOOLS_DIR}/tools-image-convert-raw.sh`,
       [fullPath, `${fullPath}_raw.jpg`],
@@ -497,7 +510,7 @@ export async function syncVideoFromFull(
       span,
     );
     await account
-      .downloadFile(span, file, tmpDir, tmpFileName)
+      .downloadFile(span, file, tmpDir, tmpFileName, signal)
       .then(async () => {
         let targetWidth = config.VIDEO_PREVIEW_WIDTH;
         const width = await getVideoWidthWithFfprobe(
@@ -596,7 +609,7 @@ export async function syncPhotoFromFull(
       span,
     );
     await account
-      .downloadFile(span, file, tmpDir, tmpFileName)
+      .downloadFile(span, file, tmpDir, tmpFileName, signal)
       .then(async () => {
         if (File.getMediaType(file.filename) === FileMediaType.imageRaw) {
           logger.info(
@@ -852,7 +865,7 @@ export async function syncThumbnail(
     ];
     if (rawExtensions.includes(fileExtension)) {
       await account
-        .downloadFile(span, file, tmpDir, tmpFileName)
+        .downloadFile(span, file, tmpDir, tmpFileName, signal)
         .then(async () => {
           await SystemCommand.executeFile(
             `${config.TOOLS_DIR}/tools-image-convert-raw.sh`,
@@ -880,7 +893,13 @@ export async function syncThumbnail(
       // downloaded bytes before sharp ever touches them (see
       // generateThumbnailWhenCloudThumbnailUnavailable).
       await account
-        .downloadThumbnail(span, file, `${tmpDir}/tmp_tumbnail`, tmpFileName)
+        .downloadThumbnail(
+          span,
+          file,
+          `${tmpDir}/tmp_tumbnail`,
+          tmpFileName,
+          signal,
+        )
         .then(async () => {
           await sharp(`${tmpDir}/tmp_tumbnail/${tmpFileName}`)
             .rotate()

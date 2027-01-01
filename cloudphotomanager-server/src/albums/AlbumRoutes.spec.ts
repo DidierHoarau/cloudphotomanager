@@ -409,6 +409,82 @@ describe("AlbumRoutes", () => {
     expect(patchByOwner.json().name).toBe("Renamed by owner");
   });
 
+  it("lets a non-admin add multiple granted files and rejects any forbidden/trashed/other-account file atomically", async () => {
+    const fileA3 = await routeSpecCreateFile(
+      ctx,
+      accountA.id,
+      folderA1,
+      "a3.jpg",
+    );
+    const fileA4 = await routeSpecCreateFile(
+      ctx,
+      accountA.id,
+      folderA1,
+      "a4.jpg",
+    );
+
+    const created = await createAlbum(ownerToken, "Owner batch");
+    expect(created.statusCode).toBe(201);
+    const albumId = created.json().id;
+
+    const allowed = await addItems(ownerToken, albumId, [
+      fileA1.id,
+      fileA3.id,
+      fileA4.id,
+    ]);
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json().added).toBe(3);
+
+    const rejected = await createAlbum(ownerToken, "Owner rejected");
+    expect(rejected.statusCode).toBe(201);
+    const rejectedId = rejected.json().id;
+
+    // A forbidden-folder file rejects the whole request.
+    const forbidden = await addItems(ownerToken, rejectedId, [
+      fileA1.id,
+      fileA2.id,
+    ]);
+    expect(forbidden.statusCode).toBe(403);
+    // A trashed file in a granted folder rejects the whole request.
+    const trashed = await addItems(ownerToken, rejectedId, [
+      fileA1.id,
+      fileTrashed.id,
+    ]);
+    expect(trashed.statusCode).toBe(403);
+    // A file of another account rejects the whole request.
+    const otherAccount = await addItems(ownerToken, rejectedId, [
+      fileA1.id,
+      fileB1.id,
+    ]);
+    expect(otherAccount.statusCode).toBe(403);
+
+    const items = await get(
+      `${albumsUrl(accountA.id)}/${rejectedId}/items?page=0&pageSize=10`,
+      ownerToken,
+    );
+    expect(items.statusCode).toBe(200);
+    expect(items.json().total).toBe(0);
+
+    // Cover validation uses the same grant check: admin adds fileA2 to the
+    // owner's album, but the owner may not choose it as cover.
+    await addItems(adminToken, albumId, [fileA2.id]);
+    const forbiddenCover = await ctx.fastify.inject({
+      method: "PATCH",
+      url: `${albumsUrl(accountA.id)}/${albumId}`,
+      headers: routeSpecAuthHeaders(ownerToken),
+      payload: { coverFileId: fileA2.id },
+    });
+    expect(forbiddenCover.statusCode).toBe(400);
+    const allowedCover = await ctx.fastify.inject({
+      method: "PATCH",
+      url: `${albumsUrl(accountA.id)}/${albumId}`,
+      headers: routeSpecAuthHeaders(ownerToken),
+      payload: { coverFileId: fileA3.id },
+    });
+    expect(allowedCover.statusCode).toBe(200);
+    expect(allowedCover.json().cover.id).toBe(fileA3.id);
+  });
+
   it("scopes album lookup to the account in the path", async () => {
     const created = await createAlbum(adminToken, "Account scoped");
     const albumId = created.json().id;
