@@ -283,8 +283,15 @@ export default {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+.sync-failure-list {
   display: flex;
   flex-direction: column;
+  gap: var(--space-sm);
+}
+.sync-operation-list {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: var(--space-sm);
 }
 
@@ -309,7 +316,7 @@ export default {
 }
 .failure-kind {
   flex-shrink: 0;
-  padding: 0 0.5em;
+  padding: 0 var(--badge-padding-inline);
   border-radius: var(--radius-sm);
   font-size: var(--font-xs);
   font-weight: 700;
@@ -317,7 +324,7 @@ export default {
   letter-spacing: 0.03em;
 }
 .kind-conflict {
-  background: rgba(253, 126, 20, 0.16);
+  background: var(--color-warning-bg);
   color: var(--color-warning);
 }
 .kind-error {
@@ -360,31 +367,35 @@ export default {
 }
 
 .sync-operation {
-  display: flex;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
   align-items: baseline;
-  gap: var(--space-sm);
   font-size: var(--font-base);
 }
 .sync-operation i {
-  flex-shrink: 0;
+  grid-column: 1;
   color: var(--color-success);
 }
 .operation-label {
+  grid-column: 2;
   min-width: 0;
 }
 .operation-count {
+  grid-column: 3;
   font-size: var(--font-xs);
   color: var(--color-text-muted);
   white-space: nowrap;
 }
 .operation-date {
-  margin-left: auto;
+  grid-column: 4;
+  justify-self: end;
   font-size: var(--font-xs);
   color: var(--color-text-muted);
   white-space: nowrap;
 }
 
-@media (max-width: 480px) {
+@media (max-width: 30em) {
   .failure-head {
     flex-wrap: wrap;
   }

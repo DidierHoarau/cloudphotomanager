@@ -945,7 +945,7 @@ export default {
   border-color: var(--color-warning);
 }
 
-@media (min-width: 901px) {
+@media (min-width: 56.3125em) {
   .gallery-folders-mobile-wrapper {
     display: contents;
   }
@@ -999,7 +999,7 @@ export default {
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 56.25em) {
   .gallery-layout {
     display: grid;
     grid-template-rows: auto auto auto 1fr;

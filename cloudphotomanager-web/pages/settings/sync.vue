@@ -666,7 +666,7 @@ export default {
 .tab-badge {
   display: inline-block;
   margin-left: var(--space-sm);
-  padding: 0.1em 0.5em;
+  padding: var(--badge-padding);
   border-radius: var(--radius-full);
   background: var(--color-danger);
   color: var(--color-text-inverse);
@@ -676,7 +676,7 @@ export default {
 
 .queue-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(var(--card-min-width), 1fr));
   gap: var(--space-base);
 }
 
@@ -704,17 +704,17 @@ export default {
   padding: var(--space-sm) var(--space-md);
   font-size: var(--font-base);
   opacity: 0.75;
-  border-left: 3px solid rgba(13, 110, 253, 0.5);
-  background: rgba(13, 110, 253, 0.08);
+  border-left: 3px solid var(--color-info-border);
+  background: var(--color-info-bg-subtle);
   border-radius: var(--radius-sm);
 }
 
 tbody tr.active {
-  background-color: rgba(25, 135, 84, 0.1);
+  background-color: var(--color-success-bg-subtle);
 }
 
 tbody tr.waiting {
-  background-color: rgba(255, 193, 7, 0.05);
+  background-color: var(--color-pending-bg-subtle);
 }
 
 .badge {
@@ -726,32 +726,32 @@ tbody tr.waiting {
 }
 
 .status-active {
-  background-color: rgba(25, 135, 84, 0.2);
+  background-color: var(--color-success-bg);
   color: var(--color-success);
 }
 
 .status-waiting {
-  background-color: rgba(255, 193, 7, 0.2);
+  background-color: var(--color-pending-bg);
   color: var(--color-warning);
 }
 
 .priority-interactive {
-  background-color: rgba(220, 53, 69, 0.2);
+  background-color: var(--color-danger-bg-strong);
   color: var(--color-danger);
 }
 
 .priority-normal {
-  background-color: rgba(13, 110, 253, 0.2);
+  background-color: var(--color-info-bg);
   color: var(--color-primary);
 }
 
 .priority-batch {
-  background-color: rgba(108, 117, 125, 0.2);
+  background-color: var(--color-neutral-bg-strong);
   color: var(--color-text-muted);
 }
 
 code {
-  background: rgba(0, 0, 0, 0.1);
+  background: var(--color-code-bg);
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
   font-size: var(--font-body);
@@ -764,7 +764,7 @@ code {
 }
 
 .empty-state i {
-  font-size: 4em;
+  font-size: var(--icon-size-xl);
   margin-bottom: var(--space-sm);
 }
 
@@ -782,7 +782,7 @@ small {
   margin-bottom: var(--space-md);
   border-radius: var(--radius-sm);
   border-left: 3px solid var(--color-warning);
-  background: rgba(253, 126, 20, 0.1);
+  background: var(--color-warning-bg-subtle);
 }
 
 .health-error {
@@ -830,12 +830,12 @@ small {
 }
 
 .health-ok {
-  background-color: rgba(67, 160, 71, 0.2);
+  background-color: var(--color-success-bg);
   color: var(--color-success);
 }
 
 .health-danger {
-  background-color: rgba(220, 53, 69, 0.2);
+  background-color: var(--color-danger-bg-strong);
   color: var(--color-danger);
 }
 

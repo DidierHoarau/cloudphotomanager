@@ -483,7 +483,7 @@ export default {
   font-size: var(--font-base);
   padding: var(--space-xs) var(--space-sm);
 }
-@media (max-width: 480px) {
+@media (max-width: 30em) {
   .timeline-header h4 {
     flex: 1 1 auto;
     min-width: 0;
@@ -522,7 +522,7 @@ export default {
   text-align: center;
 }
 .timeline-empty-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 .timeline-empty-state p {
   margin: 0;

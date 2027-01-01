@@ -3,7 +3,7 @@
   display: flex;
   gap: var(--space-xs);
   margin-bottom: var(--space-base);
-  border-bottom: 1px solid #ffffff22;
+  border-bottom: 1px solid var(--color-border-translucent);
   padding: 0;
   overflow-x: auto;
   min-width: 0;

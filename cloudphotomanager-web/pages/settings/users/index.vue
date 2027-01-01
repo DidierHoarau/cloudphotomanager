@@ -259,7 +259,7 @@ th {
 .badge {
   display: inline-block;
   font-size: var(--font-xs);
-  padding: 0.1em 0.5em;
+  padding: var(--badge-padding);
   border-radius: var(--radius-sm);
   font-weight: 600;
   white-space: nowrap;
@@ -332,7 +332,7 @@ th {
 }
 
 .empty-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
   margin-bottom: var(--space-sm);
 }
 </style>

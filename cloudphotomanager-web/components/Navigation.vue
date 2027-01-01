@@ -171,7 +171,7 @@ nav {
   padding-right: var(--space-base);
   font-size: var(--font-xl);
 }
-@media (max-width: 600px) {
+@media (max-width: 37.5em) {
   .menu-links {
     column-gap: var(--space-md);
   }

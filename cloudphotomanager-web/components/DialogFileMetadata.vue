@@ -218,8 +218,8 @@ export default {
   line-height: 1.4;
   padding: var(--space-md) var(--space-base);
   margin: var(--space-sm) 0;
-  background: #1118;
-  color: #eee;
+  background: var(--color-code-block-bg);
+  color: var(--color-code-block-text);
   border-radius: var(--radius-md);
 }
 </style>

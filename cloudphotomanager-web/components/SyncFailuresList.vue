@@ -418,7 +418,7 @@ export default {
   opacity: 0.6;
 }
 .empty-state i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
   margin-bottom: var(--space-sm);
   color: var(--color-success);
 }
@@ -435,8 +435,8 @@ export default {
 .failure-card {
   border-radius: var(--radius-md);
   padding: var(--space-base) var(--space-base);
-  border: 1px solid rgba(128, 128, 128, 0.25);
-  background: rgba(128, 128, 128, 0.04);
+  border: 1px solid var(--color-neutral-border);
+  background: var(--color-neutral-bg-subtle);
 }
 .failure-card-conflict {
   border-left: 4px solid var(--color-warning);
@@ -446,36 +446,40 @@ export default {
 }
 
 .failure-header {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-md);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
+  gap: var(--space-md);
   margin-bottom: var(--space-sm);
   font-size: var(--font-base);
 }
 .failure-header .badge {
   display: inline-block;
+  justify-self: start;
   padding: var(--space-xs) var(--space-md);
   border-radius: var(--radius-sm);
   font-size: var(--font-sm);
   font-weight: 600;
 }
 .kind-conflict {
-  background: rgba(253, 126, 20, 0.2);
+  background: var(--color-warning-bg);
   color: var(--color-warning);
 }
 .kind-error {
-  background: rgba(220, 53, 69, 0.2);
+  background: var(--color-danger-bg-strong);
   color: var(--color-danger);
 }
 .failure-function {
-  background: rgba(0, 0, 0, 0.08);
+  background: var(--color-surface-muted);
   padding: var(--space-xs) var(--space-xs);
   border-radius: var(--radius-sm);
   font-size: var(--font-base);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .failure-date {
-  margin-left: auto;
+  margin-left: 0;
+  justify-self: end;
   opacity: 0.65;
   font-size: var(--font-base);
 }
@@ -495,7 +499,7 @@ export default {
      sides still stack sanely in browsers without subgrid support. */
   gap: var(--space-sm);
   padding: var(--space-md);
-  background: rgba(0, 0, 0, 0.04);
+  background: var(--color-surface-subtle);
   border-radius: var(--radius-md);
   min-width: 0;
 }
@@ -507,10 +511,10 @@ export default {
 }
 .conflict-thumb {
   position: relative;
-  width: 120px;
-  height: 120px;
+  width: var(--thumb-size-lg);
+  height: var(--thumb-size-lg);
   flex-shrink: 0;
-  background: rgba(128, 128, 128, 0.15);
+  background: var(--color-neutral-bg);
   border-radius: var(--radius-sm);
   overflow: hidden;
 }
@@ -521,7 +525,7 @@ export default {
   align-items: center;
   justify-content: center;
   opacity: 0.4;
-  font-size: 2em;
+  font-size: var(--icon-size-sm);
 }
 .conflict-meta {
   grid-row: span 3;
@@ -614,14 +618,17 @@ export default {
   border-color: var(--color-danger);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 40em) {
   .conflict-thumb {
-    width: 80px;
-    height: 80px;
+    width: var(--thumb-size-sm);
+    height: var(--thumb-size-sm);
+  }
+  .failure-header {
+    grid-template-columns: auto minmax(0, 1fr);
   }
   .failure-date {
-    margin-left: 0;
-    flex-basis: 100%;
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 }
 </style>

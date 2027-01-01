@@ -404,7 +404,7 @@ export default {
         const radius = 10 + Math.log2(cell.count + 1) * 4;
         const marker = L.circleMarker([cell.centerLat, cell.centerLon], {
           radius,
-          color: "#fff",
+          className: "search-map-marker",
           weight: 1.5,
           fillColor: this.colorForCount(cell.count, maxCount),
           fillOpacity: 0.85,
@@ -445,7 +445,11 @@ export default {
     colorForCount(count, maxCount) {
       // Simple ramp from blue (low) to red (high), scaled by log so a few
       // dense areas don't wash out the rest of the map.
-      if (maxCount <= 1) return "#3388ff";
+      if (maxCount <= 1) {
+        return getComputedStyle(document.documentElement)
+          .getPropertyValue("--color-map-marker-low")
+          .trim();
+      }
       const t = Math.log2(count + 1) / Math.log2(maxCount + 1);
       const hue = 220 - 220 * t; // 220 (blue) -> 0 (red)
       return `hsl(${hue}, 75%, 50%)`;
@@ -557,7 +561,7 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.6);
+  background: var(--color-map-loading-bg);
   pointer-events: none;
   z-index: 5;
 }
@@ -642,36 +646,36 @@ export default {
 .leaflet-bar a,
 .leaflet-bar a:hover,
 .leaflet-bar a:focus {
-  background-color: #fff !important;
-  color: #000 !important;
-  width: 26px !important;
-  height: 26px !important;
-  line-height: 26px !important;
+  background-color: var(--color-map-control-bg) !important;
+  color: var(--color-map-control-text) !important;
+  width: var(--map-control-size) !important;
+  height: var(--map-control-size) !important;
+  line-height: var(--map-control-size) !important;
   font-size: 1.4em !important;
   display: block !important;
   text-align: center !important;
-  border-bottom: 1px solid #ccc !important;
+  border-bottom: 1px solid var(--color-map-control-border) !important;
   border-radius: 0 !important;
 }
 .leaflet-bar a:first-child {
-  border-top-left-radius: 4px !important;
-  border-top-right-radius: 4px !important;
+  border-top-left-radius: var(--map-control-radius) !important;
+  border-top-right-radius: var(--map-control-radius) !important;
 }
 .leaflet-bar a:last-child {
-  border-bottom-left-radius: 4px !important;
-  border-bottom-right-radius: 4px !important;
+  border-bottom-left-radius: var(--map-control-radius) !important;
+  border-bottom-right-radius: var(--map-control-radius) !important;
   border-bottom: 0 !important;
 }
 
 /* Attribution control. */
 .leaflet-control-attribution {
-  background: rgba(255, 255, 255, 0.8) !important;
-  font-size: 11px !important;
-  color: #333 !important;
-  padding: 0 5px !important;
+  background: var(--color-map-attribution-bg) !important;
+  font-size: var(--map-attribution-font-size) !important;
+  color: var(--color-map-attribution-text) !important;
+  padding: 0 var(--map-attribution-padding-inline) !important;
 }
 .leaflet-control-attribution a {
-  color: #0078a8 !important;
+  color: var(--color-map-attribution-link) !important;
 }
 
 /* Buttons inside Leaflet controls (e.g. plugins). */
@@ -681,21 +685,24 @@ export default {
 
 /* Visible keyboard focus for cell markers (SVG paths are focusable). */
 .leaflet-container .leaflet-interactive:focus {
-  outline: 3px solid #fff !important;
-  outline-offset: 2px;
-  filter: drop-shadow(0 0 2px #000);
+  outline: var(--map-focus-outline-width) solid var(--color-map-focus-outline) !important;
+  outline-offset: var(--map-focus-outline-offset);
+  filter: drop-shadow(0 0 var(--map-focus-shadow-blur) var(--color-map-focus-shadow));
+}
+.search-map-marker {
+  stroke: var(--color-map-marker-border);
 }
 
 /* Per-cell count tooltip: solid dark pill with AA-contrast white text. */
 .search-map-cell-label {
-  background: rgba(0, 0, 0, 0.85) !important;
+  background: var(--color-map-tooltip-bg) !important;
   border: 0 !important;
   box-shadow: none !important;
-  padding: 1px 6px !important;
-  border-radius: 999px !important;
-  color: #fff !important;
+  padding: var(--map-tooltip-padding) !important;
+  border-radius: var(--radius-full) !important;
+  color: var(--color-map-tooltip-text) !important;
   font-weight: 700 !important;
-  font-size: 12px !important;
+  font-size: var(--map-tooltip-font-size) !important;
   line-height: 1.4 !important;
   text-shadow: none !important;
   pointer-events: none !important;

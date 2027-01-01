@@ -146,7 +146,7 @@ export default {
 }
 
 .profile-card {
-  max-width: 480px;
+  max-width: var(--content-max-width);
   width: 100%;
 }
 

@@ -74,21 +74,21 @@ export default {
   border-radius: var(--radius-md);
   font-size: var(--font-base);
   color: var(--color-text-inverse);
-  background-color: rgba(84, 110, 122, 0.75);
+  background-color: var(--color-toast-bg);
   backdrop-filter: blur(4px);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 1px 4px var(--color-shadow-overlay);
 }
 
 .alert-info {
-  background-color: rgba(67, 160, 71, 0.75);
+  background-color: var(--color-toast-success-bg);
 }
 
 .alert-error {
-  background-color: rgba(229, 57, 53, 0.75);
+  background-color: var(--color-toast-error-bg);
 }
 
 /* Transition */

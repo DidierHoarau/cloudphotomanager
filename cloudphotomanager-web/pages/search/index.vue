@@ -672,7 +672,7 @@ export default {
   min-width: 0;
 }
 
-@media (max-width: 480px) {
+@media (max-width: 30em) {
   .search-gallery-content-dates {
     grid-template-columns: minmax(0, 1fr);
   }

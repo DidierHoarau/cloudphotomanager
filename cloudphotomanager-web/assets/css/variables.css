@@ -14,6 +14,10 @@
   /* ---------- Colors: Accent (duplicate badges, selection) ---------- */
   --color-accent: #aaf;
   --color-accent-bg: rgba(20, 20, 40, 0.75);
+  --color-accent-bg-strong: rgba(20, 20, 40, 0.95);
+  --color-accent-bg-hover: rgba(170, 170, 255, 0.15);
+  --color-accent-bg-active: rgba(170, 170, 255, 0.2);
+  --color-accent-border: rgba(170, 170, 255, 0.25);
 
   /* ---------- Colors: Text ---------- */
   --color-text: #1d2832;
@@ -44,9 +48,53 @@
   --color-danger: #dc3545;
   --color-danger-hover: #b71c1c;
   --color-danger-bg: rgba(220, 53, 69, 0.15);
+  --color-danger-bg-strong: rgba(220, 53, 69, 0.2);
+  --color-success-bg: rgba(67, 160, 71, 0.2);
+  --color-success-bg-subtle: rgba(25, 135, 84, 0.1);
+  --color-warning-bg: rgba(253, 126, 20, 0.2);
+  --color-warning-bg-subtle: rgba(253, 126, 20, 0.1);
+  --color-pending-bg: rgba(255, 193, 7, 0.2);
+  --color-pending-bg-subtle: rgba(255, 193, 7, 0.05);
+  --color-info-bg: rgba(13, 110, 253, 0.2);
+  --color-info-bg-subtle: rgba(13, 110, 253, 0.08);
+  --color-info-border: rgba(13, 110, 253, 0.5);
+  --color-neutral-border: rgba(128, 128, 128, 0.25);
+  --color-neutral-bg-subtle: rgba(128, 128, 128, 0.04);
+  --color-neutral-bg: rgba(128, 128, 128, 0.15);
+  --color-neutral-bg-strong: rgba(108, 117, 125, 0.2);
   --color-error: #bf360c;
   --color-error-bg: #fff3e0;
   --color-error-border: #ffccbc;
+
+  /* ---------- Colors: Surfaces, code & toast ---------- */
+  --color-surface-subtle: rgba(0, 0, 0, 0.04);
+  --color-surface-muted: rgba(0, 0, 0, 0.08);
+  --color-code-bg: rgba(0, 0, 0, 0.1);
+  --color-code-block-bg: rgba(17, 17, 17, 0.53);
+  --color-code-block-text: #eee;
+  --color-border-translucent: rgba(255, 255, 255, 0.13);
+  --color-toast-bg: rgba(84, 110, 122, 0.75);
+  --color-toast-success-bg: rgba(67, 160, 71, 0.75);
+  --color-toast-error-bg: rgba(229, 57, 53, 0.75);
+  --color-shadow-xl: rgba(0, 0, 0, 0.35);
+  --color-shadow-overlay: rgba(0, 0, 0, 0.3);
+  --color-shadow-strong: rgba(0, 0, 0, 0.6);
+  --color-text-on-warning: #fff;
+
+  /* ---------- Colors: Map / Leaflet ---------- */
+  --color-map-loading-bg: rgba(255, 255, 255, 0.6);
+  --color-map-control-bg: #fff;
+  --color-map-control-text: #000;
+  --color-map-control-border: #ccc;
+  --color-map-attribution-bg: rgba(255, 255, 255, 0.8);
+  --color-map-attribution-text: #333;
+  --color-map-attribution-link: #0078a8;
+  --color-map-focus-outline: #fff;
+  --color-map-focus-shadow: #000;
+  --color-map-tooltip-bg: rgba(0, 0, 0, 0.85);
+  --color-map-tooltip-text: #fff;
+  --color-map-marker-border: #fff;
+  --color-map-marker-low: #3388ff;
 
   /* ---------- Colors: Overlay & Shadow ---------- */
   --color-overlay: rgba(0, 0, 0, 0.5);
@@ -70,12 +118,50 @@
   --space-xl: 1.5em;
   --space-2xl: 2em;
   --space-3xl: 3em;
+  --space-4xl: 5em;
+
+  /* ---------- Icon sizes (em) ---------- */
+  --icon-size-sm: 2em;
+  --icon-size-md: 2.5em;
+  --icon-size-lg: 3em;
+  --icon-size-xl: 4em;
+
+  /* ---------- Badge padding ---------- */
+  --badge-padding-block: 0.1em;
+  --badge-padding-inline: 0.5em;
+  --badge-padding: var(--badge-padding-block) var(--badge-padding-inline);
+
+  /* ---------- Layout sizes ---------- */
+  --content-max-width: 480px;
+  --card-min-width: 150px;
+  --thumb-size-lg: 120px;
+  --thumb-size-sm: 80px;
+
+  /* ---------- Map (Leaflet) sizes ---------- */
+  --map-control-size: 26px;
+  --map-control-radius: 4px;
+  --map-attribution-font-size: 11px;
+  --map-attribution-padding-inline: 5px;
+  --map-tooltip-padding: 1px 6px;
+  --map-tooltip-font-size: 12px;
+  --map-focus-outline-width: 3px;
+  --map-focus-outline-offset: 2px;
+  --map-focus-shadow-blur: 2px;
 
   /* ---------- Border radius (px) ---------- */
   --radius-sm: 3px;
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius-full: 999px;
+
+  /* ---------- Breakpoints ----------
+     Custom properties cannot be used inside @media conditions; these
+     document the em-based scale and must stay in sync with the literal
+     values used in @media queries. */
+  --breakpoint-sm: 30em; /* 480px */
+  --breakpoint-md: 37.5em; /* 600px */
+  --breakpoint-lg: 40em; /* 640px */
+  --breakpoint-xl: 56.25em; /* 900px */
 }
 
 /* ============================================================
@@ -91,6 +177,10 @@
 
   --color-accent: #aaf;
   --color-accent-bg: rgba(20, 20, 40, 0.75);
+  --color-accent-bg-strong: rgba(20, 20, 40, 0.95);
+  --color-accent-bg-hover: rgba(170, 170, 255, 0.15);
+  --color-accent-bg-active: rgba(170, 170, 255, 0.2);
+  --color-accent-border: rgba(170, 170, 255, 0.25);
 
   --color-text: #bcc6ce;
   --color-text-secondary: #b0bec5;
@@ -110,7 +200,50 @@
   --color-warning: #fd7e14;
   --color-danger: #ef5350;
   --color-danger-hover: #ff8a80;
+  --color-danger-bg: rgba(220, 53, 69, 0.15);
+  --color-danger-bg-strong: rgba(220, 53, 69, 0.2);
+  --color-success-bg: rgba(67, 160, 71, 0.2);
+  --color-success-bg-subtle: rgba(25, 135, 84, 0.1);
+  --color-warning-bg: rgba(253, 126, 20, 0.2);
+  --color-warning-bg-subtle: rgba(253, 126, 20, 0.1);
+  --color-pending-bg: rgba(255, 193, 7, 0.2);
+  --color-pending-bg-subtle: rgba(255, 193, 7, 0.05);
+  --color-info-bg: rgba(13, 110, 253, 0.2);
+  --color-info-bg-subtle: rgba(13, 110, 253, 0.08);
+  --color-info-border: rgba(13, 110, 253, 0.5);
+  --color-neutral-border: rgba(128, 128, 128, 0.25);
+  --color-neutral-bg-subtle: rgba(128, 128, 128, 0.04);
+  --color-neutral-bg: rgba(128, 128, 128, 0.15);
+  --color-neutral-bg-strong: rgba(108, 117, 125, 0.2);
   --color-error: #ffab91;
   --color-error-bg: #3e2723;
   --color-error-border: #5d4037;
+
+  --color-surface-subtle: rgba(255, 255, 255, 0.04);
+  --color-surface-muted: rgba(255, 255, 255, 0.08);
+  --color-code-bg: rgba(255, 255, 255, 0.1);
+  --color-code-block-bg: rgba(17, 17, 17, 0.53);
+  --color-code-block-text: #eee;
+  --color-border-translucent: rgba(255, 255, 255, 0.13);
+  --color-toast-bg: rgba(84, 110, 122, 0.75);
+  --color-toast-success-bg: rgba(67, 160, 71, 0.75);
+  --color-toast-error-bg: rgba(229, 57, 53, 0.75);
+  --color-shadow-xl: rgba(0, 0, 0, 0.35);
+  --color-shadow-overlay: rgba(0, 0, 0, 0.3);
+  --color-shadow-strong: rgba(0, 0, 0, 0.6);
+  --color-text-on-warning: #fff;
+
+  --color-map-loading-bg: rgba(255, 255, 255, 0.6);
+  --color-map-control-bg: #fff;
+  --color-map-control-text: #000;
+  --color-map-control-border: #ccc;
+  --color-map-attribution-bg: rgba(255, 255, 255, 0.8);
+  --color-map-attribution-text: #333;
+  --color-map-attribution-link: #0078a8;
+  --color-map-focus-outline: #fff;
+  --color-map-focus-shadow: #000;
+  --color-map-tooltip-bg: rgba(0, 0, 0, 0.85);
+  --color-map-tooltip-text: #fff;
+  --color-map-marker-border: #fff;
+  --color-map-marker-low: #3388ff;
 }

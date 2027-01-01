@@ -426,7 +426,7 @@ fieldset {
 
 .select-shortcuts,
 .select-dates {
-  border: 1px solid rgba(127, 127, 127, 0.25);
+  border: 1px solid var(--color-neutral-border);
   border-radius: var(--radius-md);
   padding: var(--space-md);
   margin-bottom: var(--space-md);

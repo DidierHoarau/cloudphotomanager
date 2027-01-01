@@ -209,7 +209,7 @@ export default {
   text-align: center;
 }
 .albums-empty i {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
 }
 .albums-grid {
   list-style: none;
@@ -235,7 +235,7 @@ export default {
   justify-content: center;
 }
 .album-cover-placeholder {
-  font-size: 3em;
+  font-size: var(--icon-size-lg);
   opacity: 0.35;
 }
 .album-meta {

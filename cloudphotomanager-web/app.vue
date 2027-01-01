@@ -56,8 +56,8 @@ onUnmounted(() => {
   padding: 0.35em 1em;
   font-size: 0.85em;
   font-weight: 600;
-  color: #fff;
-  background: var(--color-warning, #fd7e14);
+  color: var(--color-text-on-warning);
+  background: var(--color-warning);
   text-align: center;
   pointer-events: none;
 }

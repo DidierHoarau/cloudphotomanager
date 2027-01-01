@@ -235,7 +235,7 @@ export default {
 
 .profile-content {
   width: 100%;
-  max-width: 480px;
+  max-width: var(--content-max-width);
   display: flex;
   flex-direction: column;
   gap: var(--space-base);
@@ -244,7 +244,7 @@ export default {
 .badge {
   display: inline-block;
   font-size: var(--font-sm);
-  padding: 0.1em 0.5em;
+  padding: var(--badge-padding);
   border-radius: var(--radius-sm);
   margin-left: var(--space-sm);
   vertical-align: middle;

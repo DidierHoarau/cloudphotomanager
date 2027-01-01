@@ -69,10 +69,17 @@ CSS design tokens are centralized in `cloudphotomanager-web/assets/css/variables
 
 Token categories:
 
-- `--color-*` — Color tokens (primary, text, border, background, status, accent)
-- `--space-*` — Spacing tokens (em-based: xs, sm, md, base, xl, 2xl, 3xl)
+- `--color-*` — Color tokens (primary, text, border, background, status, accent, neutral, surfaces/code/toast, overlay/shadow, map/Leaflet)
+- `--space-*` — Spacing tokens (em-based: xs, sm, md, base, xl, 2xl, 3xl, 4xl)
 - `--font-*` — Font size tokens (em-based: xs, sm, base, body, lg, xl)
+- `--icon-size-*` — Icon size tokens (em-based: sm, md, lg, xl)
+- `--badge-padding-*` — Badge padding tokens (`--badge-padding-block`, `--badge-padding-inline`, shorthand `--badge-padding`)
+- `--content-max-width`, `--card-min-width`, `--thumb-size-*` — Layout sizing tokens
+- `--map-*` — Leaflet control, attribution, tooltip and marker sizing tokens
 - `--radius-*` — Border radius tokens (px-based: sm, md, lg, full)
+- `--breakpoint-*` — Documented breakpoint scale in em (`30em` = 480px, `37.5em` = 600px, `40em` = 640px, `56.25em` = 900px). CSS custom properties cannot be used inside `@media` conditions, so `@media` queries use the literal em values matching these tokens.
+
+Raw `rgba(...)`/hex color literals, one-off icon/badge sizes and px-based media breakpoints belong in `variables.css` tokens, not in components or pages.
 
 Import chain:
 
