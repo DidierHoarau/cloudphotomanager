@@ -1,3 +1,4 @@
+import { LOGIN_CODE_COOKIE_SENTINEL } from "./LoginCodes";
 import {
   routeSpecAuthHeaders,
   routeSpecAddUser,
@@ -31,7 +32,7 @@ describe("UserRoutes", () => {
       method: "GET",
       url: "/api/users/status/initialization",
     });
-    expect(res.statusCode).toBe(201);
+    expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ initialized: false });
   });
 
@@ -69,7 +70,10 @@ describe("UserRoutes", () => {
     expect(res.statusCode).toBe(201);
     const body = res.json();
     expect(body.success).toBe(true);
-    expect(body.token).toBeTruthy();
+    // The body never carries the JWT for cookie clients: only the non-secret
+    // placeholder already used by the login-with-code flow.
+    expect(body.token).toBe(LOGIN_CODE_COOKIE_SENTINEL);
+    expect(body.token.split(".")).toHaveLength(1);
 
     const setCookie = ([] as string[]).concat(
       res.headers["set-cookie"] as any,
@@ -81,6 +85,31 @@ describe("UserRoutes", () => {
     // The cookie is persistent (not a browser-session cookie): its Max-Age
     // matches the JWT validity so it survives a browser restart.
     expect(setCookie).toContain("Max-Age=3600");
+    // The signed cookie holds the real three-segment JWT.
+    const rawCookieValue = decodeURIComponent(
+      setCookie.split(";")[0].slice("token=".length),
+    );
+    const unsigned = (ctx.fastify as any).unsignCookie(rawCookieValue);
+    expect(unsigned.valid).toBe(true);
+    expect(String(unsigned.value).split(".")).toHaveLength(3);
+  });
+
+  it("echoes a three-segment JWT on password login with an Authorization header", async () => {
+    await routeSpecAddUser(ctx, {
+      name: "header-login",
+      password: "pw-header-login",
+    });
+    const res = await ctx.fastify.inject({
+      method: "POST",
+      url: "/api/users/session",
+      headers: routeSpecAuthHeaders("stale-header-token"),
+      payload: { name: "header-login", password: "pw-header-login" },
+    });
+    expect(res.statusCode).toBe(201);
+    const body = res.json();
+    expect(body.success).toBe(true);
+    expect(body.token).not.toBe(LOGIN_CODE_COOKIE_SENTINEL);
+    expect(body.token.split(".")).toHaveLength(3);
   });
 
   it("rejects an unknown user or a wrong password", async () => {
@@ -322,12 +351,8 @@ describe("UserRoutes", () => {
   });
 
   it("changes the password of the authenticated user (A3 regression)", async () => {
-    const login = await ctx.fastify.inject({
-      method: "POST",
-      url: "/api/users/session",
-      payload: { name: "alice", password: "pw-alice" },
-    });
-    const token = login.json().token;
+    const alice = await ctx.userData.UserDataGetByName(ctx.span, "alice");
+    const token = await routeSpecTokenFor(ctx, alice);
 
     const wrongOld = await ctx.fastify.inject({
       method: "PUT",
@@ -502,5 +527,71 @@ describe("UserRoutes", () => {
       payload: { name: "throttle-target", password: "pw-wrong" },
     });
     expect(spoofed.statusCode).toBe(403);
+  });
+
+  it(
+    "resets the login throttle after a successful login",
+    async () => {
+      await routeSpecAddUser(ctx, {
+        name: "throttle-reset-user",
+        password: "pw-reset-1234",
+      });
+      const attempt = (password: string) =>
+        ctx.fastify.inject({
+          method: "POST",
+          url: "/api/users/session",
+          headers: { "x-forwarded-for": "198.51.100.30" },
+          payload: { name: "throttle-reset-user", password },
+        });
+
+      // 19 failures stay below LOGIN_MAX_ATTEMPTS (20).
+      for (let i = 0; i < 19; i++) {
+        expect((await attempt("pw-wrong")).statusCode).toBe(403);
+      }
+      const ok = await attempt("pw-reset-1234");
+      expect(ok.statusCode).toBe(201);
+      expect(ok.json().token).toBe(LOGIN_CODE_COOKIE_SENTINEL);
+
+      // The success cleared the bucket: 19 more failures are still 403, not
+      // throttled.
+      for (let i = 0; i < 19; i++) {
+        expect((await attempt("pw-wrong")).statusCode).toBe(403);
+      }
+    },
+    30000,
+  );
+
+  it("throttles repeated wrong old passwords on password change and resets on success", async () => {
+    const user = await routeSpecAddUser(ctx, {
+      name: "pwchange-throttle",
+      password: "pw-old-1234",
+    });
+    let token = await routeSpecTokenFor(ctx, user);
+    const change = (passwordOld: string, password: string) =>
+      ctx.fastify.inject({
+        method: "PUT",
+        url: "/api/users/password",
+        headers: routeSpecAuthHeaders(token),
+        payload: { password, passwordOld },
+      });
+
+    // 9 failures stay below PASSWORD_CHANGE_MAX_ATTEMPTS (10).
+    for (let i = 0; i < 9; i++) {
+      const wrong = await change("pw-nope", "pw-new-1234");
+      expect(wrong.statusCode).toBe(403);
+      expect(wrong.json().error).toBe("Old Password Wrong");
+    }
+
+    const changed = await change("pw-old-1234", "pw-new-1234");
+    expect(changed.statusCode).toBe(201);
+    // Authorization-header clients receive the refreshed JWT.
+    expect(changed.json().token.split(".")).toHaveLength(3);
+    token = changed.json().token;
+
+    // The success reset the bucket: another wrong old password is 403, not
+    // throttled.
+    const wrongAfter = await change("pw-old-1234", "pw-other-1234");
+    expect(wrongAfter.statusCode).toBe(403);
+    expect(wrongAfter.json().error).toBe("Old Password Wrong");
   });
 });

@@ -32,6 +32,7 @@ import {
   ShareScopeArchiveName,
   ShareScopeCanAccessFile,
   ShareScopeCanAccessFolder,
+  ShareScopeFilterFoldersInSubtree,
   ShareScopeResolve,
   ShareScopeResolved,
 } from "./ShareScope";
@@ -393,14 +394,11 @@ export class ShareRoutesPublic {
         span,
         resolved.share.accountId,
       );
-      const folders = [];
-      for (const folder of accountFolders) {
-        if (
-          await ShareScopeCanAccessFolder(span, resolved.share, folder)
-        ) {
-          folders.push({ id: folder.id, folderpath: folder.folderpath });
-        }
-      }
+      const folders = ShareScopeFilterFoldersInSubtree(
+        resolved.share,
+        resolved.resolved.folder,
+        accountFolders,
+      ).map((folder) => ({ id: folder.id, folderpath: folder.folderpath }));
       return res.status(200).send({ folders });
     });
 

@@ -71,7 +71,7 @@ export default {
           const fileIdList = groups[accountId].map((file) => file.id);
           try {
             await axios.post(
-              `${(await Config.get()).SERVER_URL}/accounts/${accountId}/files/batch/operations/fileCacheDelete`,
+              `${(await Config.get()).SERVER_URL}/accounts/${accountId}/files/batch/operations/fileCacheRebuild`,
               { fileIdList },
               await AuthService.getAuthHeader(),
             );

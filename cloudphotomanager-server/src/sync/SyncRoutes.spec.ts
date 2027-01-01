@@ -1,4 +1,7 @@
 import { SqlDbUtilsExecSQL } from "@devopsplaybook.io/common-utils";
+import { SyncEventActions } from "../model/SyncEventActions";
+import { SyncEventObjectTypes } from "../model/SyncEventObjectTypes";
+import { SyncEventHistoryAdd } from "./SyncEventHistory";
 import {
   routeSpecAuthHeaders,
   routeSpecAddUser,
@@ -224,6 +227,53 @@ describe("SyncRoutes permissions", () => {
     expect(
       userNon.json().sync.find((c: any) => c.type === "WAITING").count,
     ).toBe(0);
+  });
+
+  it("filters recent events to the folders a non-admin can see", async () => {
+    SyncEventHistoryAdd({
+      objectType: SyncEventObjectTypes.FOLDER,
+      objectId: folderP.id,
+      accountId: accountA.id,
+      date: new Date("2026-01-01T00:00:01Z"),
+      action: SyncEventActions.UPDATED,
+    });
+    SyncEventHistoryAdd({
+      objectType: SyncEventObjectTypes.FOLDER,
+      objectId: folderQ.id,
+      accountId: accountA.id,
+      date: new Date("2026-01-01T00:00:02Z"),
+      action: SyncEventActions.UPDATED,
+    });
+
+    const admin = await ctx.fastify.inject({
+      method: "GET",
+      url: "/api/sync/status",
+      headers: routeSpecAuthHeaders(tokenAdmin),
+    });
+    const adminEventIds = admin
+      .json()
+      .recentEvents.map((event: any) => event.objectId);
+    expect(adminEventIds).toContain(folderP.id);
+    expect(adminEventIds).toContain(folderQ.id);
+
+    // user-p is granted /p only: the /q folder event must be hidden.
+    const userP = await ctx.fastify.inject({
+      method: "GET",
+      url: "/api/sync/status",
+      headers: routeSpecAuthHeaders(tokenUserP),
+    });
+    const userPEventIds = userP
+      .json()
+      .recentEvents.map((event: any) => event.objectId);
+    expect(userPEventIds).toContain(folderP.id);
+    expect(userPEventIds).not.toContain(folderQ.id);
+
+    const userNon = await ctx.fastify.inject({
+      method: "GET",
+      url: "/api/sync/status",
+      headers: routeSpecAuthHeaders(tokenUserNon),
+    });
+    expect(userNon.json().recentEvents).toEqual([]);
   });
 
   it(

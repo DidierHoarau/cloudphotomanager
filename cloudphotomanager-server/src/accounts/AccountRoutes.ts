@@ -209,11 +209,12 @@ export class AccountRoutes {
       if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      if (!req.body.name) {
+      const name = req.body?.name;
+      if (typeof name !== "string" || name.trim().length === 0) {
         return res.status(400).send({ error: "Missing Paramter: Name" });
       }
       const accountDefinition = new AccountDefinition();
-      accountDefinition.name = req.body.name;
+      accountDefinition.name = name;
       accountDefinition.rootpath = req.body.rootpath;
       accountDefinition.info = req.body.info;
       accountDefinition.infoPrivate = req.body.infoPrivate;
@@ -250,7 +251,8 @@ export class AccountRoutes {
       if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
-      if (!req.body.name) {
+      const name = req.body?.name;
+      if (typeof name !== "string" || name.trim().length === 0) {
         return res.status(400).send({ error: "Missing Paramter: Name" });
       }
 
@@ -261,7 +263,7 @@ export class AccountRoutes {
       if (!accountDefinition) {
         return res.status(404).send({ error: "Account Not Found" });
       }
-      accountDefinition.name = req.body.name;
+      accountDefinition.name = name;
       accountDefinition.rootpath = req.body.rootpath;
       accountDefinition.info = req.body.info;
       accountDefinition.infoPrivate = req.body.infoPrivate;

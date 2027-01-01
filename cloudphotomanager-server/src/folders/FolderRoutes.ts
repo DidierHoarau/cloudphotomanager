@@ -32,6 +32,7 @@ import { OTelLogger } from "../OTelContext";
 import { PaginationParse } from "../utils-std-ts/Pagination";
 import { PromisePool } from "../utils-std-ts/PromisePool";
 import { SyncFileCacheMoveFileCacheDir } from "../sync/SyncFileCache";
+import { MAX_BATCH_ITEMS } from "../files/BatchValidation";
 
 const logger = OTelLogger().createModuleLogger("FolderRoutes");
 
@@ -275,29 +276,13 @@ export class FolderRoutes {
     }>("/:folderId/deep-sync", async (req, res) => {
       const span = OTelRequestSpan(req);
       const userSession = await AuthGetUserSession(req);
-      if (!userSession.isAuthenticated) {
+      if (!AuthIsAdmin(userSession)) {
         return res.status(403).send({ error: "Access Denied" });
       }
       const folder = await FolderDataGet(span, req.params.folderId);
       if (!folder || folder.accountId !== req.params.accountId) {
         return res.status(404).send({ error: "Folder not found" });
       }
-      const permissionContext = await UserPermissionContextGet(
-        span,
-        userSession.userId,
-      );
-      if (
-        !UserPermissionContextFolderIsPermitted(permissionContext, {
-          id: folder.id,
-          accountId: folder.accountId,
-          folderpath: folder.folderpath,
-        })
-      ) {
-        return res.status(403).send({ error: "Access Denied" });
-      }
-      const account = await AccountFactoryGetAccountImplementation(
-        req.params.accountId,
-      );
       const allFolders = await FolderDataListForAccount(
         span,
         req.params.accountId,
@@ -308,6 +293,14 @@ export class FolderRoutes {
           f.id === folder.id ||
           f.folderpath === folder.folderpath ||
           f.folderpath.startsWith(prefix),
+      );
+      if (foldersToSync.length > MAX_BATCH_ITEMS) {
+        return res.status(400).send({
+          error: `Too many folders (max ${MAX_BATCH_ITEMS})`,
+        });
+      }
+      const account = await AccountFactoryGetAccountImplementation(
+        req.params.accountId,
       );
       for (const subFolder of foldersToSync) {
         SyncQueueQueueItem(

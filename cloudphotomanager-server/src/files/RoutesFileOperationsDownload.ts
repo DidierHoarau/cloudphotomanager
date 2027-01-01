@@ -12,8 +12,8 @@ import {
   BulkZipDownloadFiles,
   BulkZipEntryNameAccount,
   BulkZipItem,
-  MAX_BULK_DOWNLOAD_FILES,
 } from "./BulkZipDownload";
+import { BatchFileIdListValidate } from "./BatchValidation";
 
 export class RoutesFileOperationsDownload {
   //
@@ -34,13 +34,9 @@ export class RoutesFileOperationsDownload {
         return res.status(403).send({ error: "Access Denied" });
       }
 
-      if (!req.body?.fileIdList || req.body.fileIdList.length === 0) {
-        return res.status(400).send({ error: "Missing parameter: fileIdList" });
-      }
-      if (req.body.fileIdList.length > MAX_BULK_DOWNLOAD_FILES) {
-        return res.status(400).send({
-          error: `Too many files (max ${MAX_BULK_DOWNLOAD_FILES})`,
-        });
+      const validation = BatchFileIdListValidate(req.body?.fileIdList);
+      if ("error" in validation) {
+        return res.status(400).send({ error: validation.error });
       }
 
       // Fail-closed permission validation of the whole selection before any
@@ -50,7 +46,7 @@ export class RoutesFileOperationsDownload {
         span,
         userSession.userId,
       );
-      const fileIds = Array.from(new Set(req.body.fileIdList));
+      const fileIds = Array.from(new Set(validation.fileIdList));
       const items: BulkZipItem[] = [];
       for (const fileId of fileIds) {
         const file: File = await FileDataGet(span, fileId);

@@ -115,6 +115,29 @@ export async function ShareScopeCanAccessFolder(
   return FolderPathIsInSubtree(folder.folderpath, shareFolder.folderpath);
 }
 
+// Pure folder-subtree filter for callers that already resolved the share
+// root: avoids one FolderDataGet per folder when listing a shared subtree.
+export function ShareScopeFilterFoldersInSubtree(
+  share: ShareLink,
+  shareFolder: Folder,
+  folders: Folder[],
+): Folder[] {
+  if (
+    !share ||
+    share.scope !== "folder" ||
+    !shareFolder ||
+    shareFolder.accountId !== share.accountId
+  ) {
+    return [];
+  }
+  return folders.filter(
+    (folder) =>
+      folder &&
+      folder.accountId === share.accountId &&
+      FolderPathIsInSubtree(folder.folderpath, shareFolder.folderpath),
+  );
+}
+
 // Base name for the archive served by a share: no path separators or control
 // characters can leak into Content-Disposition.
 export function ShareScopeArchiveName(

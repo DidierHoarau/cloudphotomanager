@@ -2,6 +2,7 @@ import { FastifyInstance, RequestGenericInterface } from "fastify";
 import { FileDataGet, FileDataUpdateFavorite } from "./FileData";
 import { AuthGetUserSession, AuthIsAdmin } from "../users/Auth";
 import { OTelRequestSpan } from "@devopsplaybook.io/otel-utils-fastify";
+import { BatchFileIdListValidate } from "./BatchValidation";
 
 export class RoutesFileOperationsFavorite {
   //
@@ -23,14 +24,16 @@ export class RoutesFileOperationsFavorite {
         return res.status(403).send({ error: "Access Denied" });
       }
 
-      if (!req.body.fileIdList || req.body.fileIdList.length === 0) {
-        return res.status(400).send({ error: "Missing parameter: fileIdList" });
+      const validation = BatchFileIdListValidate(req.body?.fileIdList);
+      if ("error" in validation) {
+        return res.status(400).send({ error: validation.error });
       }
-      if (typeof req.body.favorite !== "boolean") {
+      if (typeof req.body?.favorite !== "boolean") {
         return res.status(400).send({ error: "Missing parameter: favorite" });
       }
+      const fileIdList = validation.fileIdList;
 
-      for (const fileId of req.body.fileIdList) {
+      for (const fileId of fileIdList) {
         const file = await FileDataGet(span, fileId);
         if (!file) {
           return res.status(404).send({ error: "File not found" });
@@ -40,7 +43,7 @@ export class RoutesFileOperationsFavorite {
         }
       }
 
-      for (const fileId of req.body.fileIdList) {
+      for (const fileId of fileIdList) {
         await FileDataUpdateFavorite(span, fileId, req.body.favorite);
       }
 

@@ -42,6 +42,17 @@ async function fileGetAccessible(
 
 export class FileRoutes {
   //
+  private readonly mediaCacheSeconds: number;
+
+  constructor(config?: { MEDIA_CACHE_SECONDS?: number }) {
+    const configured = Number(config?.MEDIA_CACHE_SECONDS);
+    this.mediaCacheSeconds =
+      Number.isFinite(configured) && configured >= 0 ? configured : 300;
+    // Fastify invokes getRoutes detached (as a plugin): bind so the handlers
+    // can reach the instance config.
+    this.getRoutes = this.getRoutes.bind(this);
+  }
+
   public async getRoutes(fastify: FastifyInstance): Promise<void> {
     //
     fastify.get<{
@@ -92,6 +103,10 @@ export class FileRoutes {
       );
       res.header("Content-Length", stats.size);
       res.header("Content-Type", "image/webp");
+      res.header(
+        "Cache-Control",
+        `private, max-age=${this.mediaCacheSeconds}`,
+      );
       return res.send(stream);
     });
 
@@ -143,6 +158,10 @@ export class FileRoutes {
       );
       res.header("Content-Length", stats.size);
       res.header("Content-Type", "image/webp");
+      res.header(
+        "Cache-Control",
+        `private, max-age=${this.mediaCacheSeconds}`,
+      );
       return res.send(stream);
     });
 

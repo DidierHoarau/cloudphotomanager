@@ -174,6 +174,68 @@ describe("AccountRoutes", () => {
     expect(JSON.stringify(readBody)).not.toContain(secret);
   });
 
+  it("returns 400 for a missing, empty or non-string account name", async () => {
+    const invalidNames: any[] = [
+      undefined,
+      "",
+      "   ",
+      42,
+      null,
+      {},
+    ];
+    for (const name of invalidNames) {
+      const createPayload: any = {
+        rootpath: ctx.rootPath,
+        info: { type: "localDrive" },
+        infoPrivate: {},
+      };
+      if (name !== undefined) {
+        createPayload.name = name;
+      }
+      const created = await ctx.fastify.inject({
+        method: "POST",
+        url: "/api/accounts",
+        headers: routeSpecAuthHeaders(adminToken),
+        payload: createPayload,
+      });
+      expect(created.statusCode).toBe(400);
+      expect(created.json().error).toContain("Name");
+    }
+
+    const valid = await ctx.fastify.inject({
+      method: "POST",
+      url: "/api/accounts",
+      headers: routeSpecAuthHeaders(adminToken),
+      payload: {
+        name: "name-validation-account",
+        rootpath: ctx.rootPath,
+        info: { type: "localDrive" },
+        infoPrivate: {},
+      },
+    });
+    expect(valid.statusCode).toBe(201);
+    const accountId = valid.json().id;
+
+    for (const name of invalidNames) {
+      const updatePayload: any = {
+        rootpath: ctx.rootPath,
+        info: { type: "localDrive" },
+        infoPrivate: {},
+      };
+      if (name !== undefined) {
+        updatePayload.name = name;
+      }
+      const updated = await ctx.fastify.inject({
+        method: "PUT",
+        url: `/api/accounts/${accountId}`,
+        headers: routeSpecAuthHeaders(adminToken),
+        payload: updatePayload,
+      });
+      expect(updated.statusCode).toBe(400);
+      expect(updated.json().error).toContain("Name");
+    }
+  });
+
   it("returns a minimal DTO to non-admins and the full definition to admins", async () => {
     const secret = "sentinel-read-secret";
     const created = await ctx.fastify.inject({

@@ -4,6 +4,7 @@ import { SyncQueueQueueItem } from "../sync/SyncQueue";
 import { SyncQueueItemPriority } from "../model/SyncQueueItemPriority";
 import { AuthGetUserSession, AuthIsAdmin } from "../users/Auth";
 import { FileDataGet } from "./FileData";
+import { BatchFileIdListValidate } from "./BatchValidation";
 
 export class RoutesFileOperationsRebuildCache {
   //
@@ -24,10 +25,11 @@ export class RoutesFileOperationsRebuildCache {
         return res.status(403).send({ error: "Access Denied" });
       }
 
-      const fileIdList = req.body?.fileIdList;
-      if (!Array.isArray(fileIdList) || fileIdList.length === 0) {
-        return res.status(400).send({ error: "Missing parameter: fileIdList" });
+      const validation = BatchFileIdListValidate(req.body?.fileIdList);
+      if ("error" in validation) {
+        return res.status(400).send({ error: validation.error });
       }
+      const fileIdList = validation.fileIdList;
 
       const accountId = req.params.accountId;
       // Validate every id before enqueuing anything, like the sibling batch

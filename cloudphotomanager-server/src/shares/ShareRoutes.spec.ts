@@ -18,7 +18,18 @@ jest.mock("../accounts/AccountFactory", () => ({
   AccountFactoryGetAccountImplementation: jest.fn(),
 }));
 
+jest.mock("../folders/FolderData", () => {
+  const actual = jest.requireActual("../folders/FolderData");
+  return {
+    ...actual,
+    FolderDataGet: jest.fn((...args: any[]) =>
+      actual.FolderDataGet(...args),
+    ),
+  };
+});
+
 import { AccountFactoryGetAccountImplementation } from "../accounts/AccountFactory";
+import { FolderDataGet } from "../folders/FolderData";
 
 const getAccountMock =
   AccountFactoryGetAccountImplementation as unknown as jest.Mock;
@@ -415,6 +426,45 @@ describe("ShareRoutes", () => {
       url: `/api/share/${token}/files/${fileShared.id}/download`,
     });
     expect(download.statusCode).toBe(404);
+  });
+
+  it("lists shared folders without a lookup per folder", async () => {
+    const created = await ctx.fastify.inject({
+      method: "POST",
+      url: shareUrl(accountA.id, folderShared.id),
+      headers: routeSpecAuthHeaders(tokenAdmin),
+      payload: {},
+    });
+    expect(created.statusCode).toBe(201);
+    const token = decodeURIComponent(created.json().sharePath.split("t=")[1]);
+
+    const added: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const child = await routeSpecCreateFolder(
+        ctx,
+        accountA.id,
+        `/shared/bulk-${i}`,
+      );
+      added.push(child.folderpath);
+    }
+
+    const folderDataGetMock = FolderDataGet as unknown as jest.Mock;
+    folderDataGetMock.mockClear();
+    const res = await ctx.fastify.inject({
+      method: "GET",
+      url: `/api/share/${token}/folders`,
+    });
+    expect(res.statusCode).toBe(200);
+    const paths = res.json().folders.map((f: any) => f.folderpath);
+    expect(paths).toContain("/shared");
+    expect(paths).toContain("/shared/child");
+    for (const folderpath of added) {
+      expect(paths).toContain(folderpath);
+    }
+    expect(paths).not.toContain("/elsewhere");
+    // Only ShareScopeResolve loads the shared root: the listing filters the
+    // already-loaded account folders without a FolderDataGet per folder.
+    expect(folderDataGetMock.mock.calls.length).toBeLessThanOrEqual(2);
   });
 
   describe("album and single-file shares", () => {

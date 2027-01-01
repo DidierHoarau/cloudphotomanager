@@ -12,6 +12,7 @@ import { AnalysisRoutes } from "./analysis/AnalysisRoutes";
 import { SearchRoutes } from "./analysis/SearchRoutes";
 import { MemoriesRoutes } from "./analysis/MemoriesRoutes";
 import { Config } from "./Config";
+import { CorsPolicyOriginsParse } from "./CorsPolicy";
 import { FileDataInit } from "./files/FileData";
 import { FileRoutes } from "./files/FileRoutes";
 import { RoutesFileOperationsDelete } from "./files/RoutesFileOperationsDelete";
@@ -99,12 +100,18 @@ Promise.resolve().then(async () => {
 
   fastify.register(fastifyWebsocket);
 
-  if (config.CORS_POLICY_ORIGIN) {
+  // CORS is disabled by default (the bundled web is same-origin). Only an
+  // explicit origin allowlist enables it; "*" is rejected because requests
+  // carry credentials.
+  const corsOrigins = CorsPolicyOriginsParse(config.CORS_POLICY_ORIGIN);
+  if (corsOrigins.length > 0) {
     fastify.register(cors, {
-      origin: config.CORS_POLICY_ORIGIN,
+      origin: corsOrigins,
       methods: "GET,PUT,POST,DELETE",
       credentials: true,
     });
+  } else if (String(config.CORS_POLICY_ORIGIN || "").trim().length > 0) {
+    logger.warn("CORS_POLICY_ORIGIN wildcard ignored; CORS disabled");
   }
   fastify.register(cookie, {
     secret: config.JWT_KEY,
@@ -130,7 +137,7 @@ Promise.resolve().then(async () => {
     prefix: "/api/accounts",
   });
 
-  fastify.register(new FileRoutes().getRoutes, {
+  fastify.register(new FileRoutes(config).getRoutes, {
     prefix: "/api/files",
   });
 
@@ -163,7 +170,7 @@ Promise.resolve().then(async () => {
   });
 
   fastify.register(new RoutesFileOperationsRebuildCache().getRoutes, {
-    prefix: "/api/accounts/:accountId/files/batch/operations/fileCacheDelete",
+    prefix: "/api/accounts/:accountId/files/batch/operations/fileCacheRebuild",
   });
 
   fastify.register(new RoutesFileOperationsDownload().getRoutes, {

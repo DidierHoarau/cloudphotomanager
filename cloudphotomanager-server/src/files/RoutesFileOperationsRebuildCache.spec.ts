@@ -65,7 +65,7 @@ describe("RoutesFileOperationsRebuildCache", () => {
   });
 
   const url = () =>
-    `/api/accounts/${accountA.id}/files/batch/operations/fileCacheDelete`;
+    `/api/accounts/${accountA.id}/files/batch/operations/fileCacheRebuild`;
 
   it("rejects unauthenticated and non-admin callers", async () => {
     const anonymous = await ctx.fastify.inject({
@@ -92,6 +92,26 @@ describe("RoutesFileOperationsRebuildCache", () => {
       headers: routeSpecAuthHeaders(tokenAdmin),
     });
     expect(noBody.statusCode).toBe(400);
+    expect(queueItemMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-array, empty, mixed or oversized lists with 400", async () => {
+    for (const fileIdList of [
+      [],
+      "nope",
+      42,
+      {},
+      [fileA.id, 42],
+      Array.from({ length: 501 }, (_, i) => `file-${i}`),
+    ]) {
+      const res = await ctx.fastify.inject({
+        method: "POST",
+        url: url(),
+        headers: routeSpecAuthHeaders(tokenAdmin),
+        payload: { fileIdList },
+      });
+      expect(res.statusCode).toBe(400);
+    }
     expect(queueItemMock).not.toHaveBeenCalled();
   });
 

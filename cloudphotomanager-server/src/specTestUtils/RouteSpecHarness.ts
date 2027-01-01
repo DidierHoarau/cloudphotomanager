@@ -166,7 +166,7 @@ export async function routeSpecSetup(): Promise<RouteSpecContext> {
   await fastify.register(new AccountRoutes(config.DATA_DIR).getRoutes, {
     prefix: "/api/accounts",
   });
-  await fastify.register(new FileRoutes().getRoutes, {
+  await fastify.register(new FileRoutes(config as any).getRoutes, {
     prefix: "/api/files",
   });
   await fastify.register(new FolderRoutes().getRoutes, {
@@ -180,7 +180,7 @@ export async function routeSpecSetup(): Promise<RouteSpecContext> {
   });
   await fastify.register(new RoutesFileOperationsRebuildCache().getRoutes, {
     prefix:
-      "/api/accounts/:accountId/files/batch/operations/fileCacheDelete",
+      "/api/accounts/:accountId/files/batch/operations/fileCacheRebuild",
   });
   await fastify.register(new RoutesFileOperationsRename().getRoutes, {
     prefix: "/api/accounts/:accountId/files/batch/operations/fileRename",
