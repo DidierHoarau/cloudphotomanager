@@ -89,7 +89,7 @@
             :enableSelection="authenticationStore.isAdmin"
             :selectedFiles="selectedFiles"
             @focusGalleryItem="focusGalleryItem"
-            @onFileSelected="onFileSelected"
+            @onFileSelected="toggleSelection"
           />
           <div ref="sentinel" class="sentinel"></div>
           <Loading v-if="loadingMore" />
@@ -103,14 +103,14 @@
         :slideshow="slideshowMode"
         class="gallery-item-focus"
         @onFileClosed="closeViewer"
-        @onFileSelected="onFileSelected"
+        @onFileSelected="toggleSelection"
       />
       <DialogConfirm
         v-if="activeOperation == 'confirm-trash'"
         title="Move to Trash"
-        :message="confirmMessage"
+        :message="fileDeleteStore.confirmMessage"
         @onConfirm="executeTrash"
-        @onCancel="activeOperation = ''"
+        @onCancel="cancelDelete"
       />
       <DialogAddToAlbum
         v-if="activeOperation == 'add-to-album'"
@@ -121,19 +121,15 @@
   </SearchLayout>
 </template>
 
-<script setup>
-const authenticationStore = AuthenticationStore();
-</script>
-
 <script>
+import { ref } from "vue";
 import axios from "axios";
-import { findIndex } from "lodash";
 import Config from "~~/services/Config.ts";
 import { AuthService } from "~~/services/AuthService";
-import { FileUtils } from "~~/services/FileUtils";
 import { BulkDownloadService } from "~~/services/BulkDownloadService";
 import { handleError, EventBus, EventTypes } from "~~/services/EventBus";
-import { slideshowSourceFiles } from "~~/utils/Slideshow";
+import { useSelection } from "~~/composables/useSelection";
+import { useGalleryViewer } from "~~/composables/useGalleryViewer";
 
 const MONTH_NAMES = [
   "January",
@@ -151,27 +147,53 @@ const MONTH_NAMES = [
 ];
 
 export default {
+  setup() {
+    const authenticationStore = AuthenticationStore();
+    const fileDeleteStore = FileDeleteStore();
+    const files = ref([]);
+    const { selectedFiles, toggleSelection, clearSelection, toggleAll, removeByIds } =
+      useSelection();
+    const {
+      displayFullScreen,
+      positionFocus,
+      viewerFiles,
+      slideshowMode,
+      focusGalleryItem,
+      clickedSlideshow,
+      closeViewer,
+    } = useGalleryViewer(files, selectedFiles, { skipUnknown: true });
+    return {
+      authenticationStore,
+      fileDeleteStore,
+      files,
+      selectedFiles,
+      toggleSelection,
+      clearSelection,
+      toggleAll,
+      removeByIds,
+      displayFullScreen,
+      positionFocus,
+      viewerFiles,
+      slideshowMode,
+      focusGalleryItem,
+      clickedSlideshow,
+      closeViewer,
+    };
+  },
   data() {
     return {
-      files: [],
       serverUrl: "",
       currentAccountId: "",
-      selectedFiles: [],
       months: [],
       currentYear: 0,
       currentMonth: 0,
       loading: false,
       activeOperation: "",
-      displayFullScreen: false,
-      positionFocus: 0,
-      viewerFiles: [],
-      slideshowMode: false,
       currentPage: 0,
       pageSize: 60,
       hasMore: false,
       loadingMore: false,
       observer: null,
-      confirmMessage: "",
       bulkDownloading: false,
       _requestSeq: 0,
       _monthsSeq: 0,
@@ -225,9 +247,7 @@ export default {
       ) {
         const removedSet = new Set(affectedFileIds);
         this.files = this.files.filter((f) => !removedSet.has(f.id));
-        this.selectedFiles = this.selectedFiles.filter(
-          (f) => !removedSet.has(f.id),
-        );
+        this.removeByIds(affectedFileIds);
       }
     };
     EventBus.on(EventTypes.OPERATION_COMPLETE, this._onOperationComplete);
@@ -333,10 +353,8 @@ export default {
       const seq = ++this._requestSeq;
       this.loading = true;
       this.loadingMore = false;
-      this.selectedFiles = [];
-      this.displayFullScreen = false;
-      this.slideshowMode = false;
-      this.viewerFiles = [];
+      this.clearSelection();
+      this.closeViewer();
       const accountId = this.currentAccountId;
       const year = this.currentYear;
       const month = this.currentMonth;
@@ -384,73 +402,28 @@ export default {
         }
       }
     },
-    onFileSelected(file) {
-      const selectedIndex = findIndex(this.selectedFiles, { id: file.id });
-      if (selectedIndex < 0) {
-        this.selectedFiles.push(file);
-      } else {
-        this.selectedFiles.splice(selectedIndex, 1);
-      }
-    },
-    focusGalleryItem(file) {
-      if (!file) {
-        this.closeViewer();
-        return;
-      }
-      if (FileUtils.getType(file) === "unknown") {
-        return;
-      }
-      this.slideshowMode = false;
-      this.viewerFiles = [];
-      this.displayFullScreen = true;
-      this.positionFocus = findIndex(this.files, { id: file.id });
-    },
-    clickedSlideshow() {
-      const source = slideshowSourceFiles(this.files, this.selectedFiles);
-      if (source.length === 0) {
-        return;
-      }
-      this.viewerFiles = source;
-      this.positionFocus = 0;
-      this.slideshowMode = true;
-      this.displayFullScreen = true;
-    },
-    closeViewer() {
-      this.displayFullScreen = false;
-      this.slideshowMode = false;
-      this.viewerFiles = [];
-    },
     clickedSelect() {
-      if (this.selectedFiles.length === this.files.length) {
-        this.selectedFiles = [];
-        return;
-      }
-      this.selectedFiles = [...this.files];
+      this.toggleAll(this.files);
     },
     clickedTrash() {
-      if (this.selectedFiles.length === 1) {
-        this.confirmMessage = `Move the file to Trash? (Restorable for 30 days)\nFile: ${this.selectedFiles[0].filename}`;
-      } else {
-        this.confirmMessage = `Move the ${this.selectedFiles.length} selected files to Trash? (Restorable for 30 days)`;
-      }
+      if (this.selectedFiles.length === 0) return;
+      this.fileDeleteStore.requestDelete(
+        this.currentAccountId,
+        this.selectedFiles,
+      );
       this.activeOperation = "confirm-trash";
+    },
+    cancelDelete() {
+      this.fileDeleteStore.cancelDelete();
+      this.activeOperation = "";
     },
     async executeTrash() {
       this.activeOperation = "";
-      const accountId = this.currentAccountId;
-      const fileIdList = this.selectedFiles.map((f) => f.id);
-      SyncStore().markFilesAsPending(fileIdList);
-      SyncStore().markOperationInProgress();
-      try {
-        await axios.post(
-          `${this.serverUrl}/accounts/${accountId}/files/batch/operations/fileDelete`,
-          { fileIdList },
-          await AuthService.getAuthHeader(),
-        );
-        EventBus.emit(EventTypes.ALERT_MESSAGE, { text: "Moved to Trash" });
-      } catch (err) {
-        SyncStore().clearFilesAsPending(fileIdList);
-        handleError(err);
+      const deleted = await this.fileDeleteStore.confirmPending({
+        serverUrl: this.serverUrl,
+      });
+      if (deleted) {
+        this.clearSelection();
       }
     },
     async clickedDownload() {
@@ -475,7 +448,7 @@ export default {
     },
     onAddToAlbumDone() {
       this.activeOperation = "";
-      this.selectedFiles = [];
+      this.clearSelection();
     },
   },
 };
@@ -557,13 +530,5 @@ export default {
 .sentinel {
   height: 1px;
   width: 100%;
-}
-.gallery-item-focus {
-  background-color: black;
-  position: fixed;
-  top: 0em;
-  right: 0;
-  width: 100vw;
-  height: 100vh;
 }
 </style>

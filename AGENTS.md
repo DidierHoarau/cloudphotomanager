@@ -81,7 +81,7 @@ Import chain:
 3. `shared.css` — Shared component styles using variables
 4. `dialog.css` — Dialog component styles using variables
 
-Dark mode is handled via `@media (prefers-color-scheme: dark)` in `variables.css` — only color tokens are overridden.
+Dark mode is applied by `services/ThemeService.ts`, which sets `document.documentElement[data-theme]` (`"light"` or `"dark"`). `variables.css` overrides only color tokens under `:root[data-theme="dark"]`; components must use those tokens (or `:root[data-theme="dark"]` selectors when a structural override is unavoidable) and must never use `@media (prefers-color-scheme)`.
 
 Never redefine Pico CSS framework variables (e.g. `--pico-*`). Custom variables fill gaps the framework doesn't cover.
 
@@ -98,6 +98,11 @@ cd cloudphotomanager-server && npx oxlint src/
 
 # Tests (Jest with @swc/jest transform and v8 coverage)
 cd cloudphotomanager-server && npm test
+
+# Web gates (Nuxt 4 frontend)
+cd cloudphotomanager-web && npm run lint
+cd cloudphotomanager-web && npm test
+cd cloudphotomanager-web && npm run generate
 ```
 
 All three commands must pass before the task is considered complete.

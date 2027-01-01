@@ -28,8 +28,8 @@ export default {
       return Object.values(this.slots);
     },
   },
-  async created() {
-    EventBus.on(EventTypes.ALERT_MESSAGE, (message) => {
+  created() {
+    this._alertHandler = (message) => {
       const type = message.type || "default";
       // Clear existing timer for this type
       if (this.slots[type]?.timerId) {
@@ -45,7 +45,19 @@ export default {
         ...this.slots,
         [type]: { type, text: message.text, timerId },
       };
-    });
+    };
+    EventBus.on(EventTypes.ALERT_MESSAGE, this._alertHandler);
+  },
+  beforeUnmount() {
+    if (this._alertHandler) {
+      EventBus.off(EventTypes.ALERT_MESSAGE, this._alertHandler);
+    }
+    for (const slot of Object.values(this.slots)) {
+      if (slot?.timerId) {
+        clearTimeout(slot.timerId);
+      }
+    }
+    this.slots = {};
   },
 };
 </script>

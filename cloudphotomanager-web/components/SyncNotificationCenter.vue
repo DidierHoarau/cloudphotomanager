@@ -1,7 +1,16 @@
 <template>
   <Teleport to="body">
-    <dialog open class="sync-center-dialog" @click.self="close()">
-      <article class="dialog-standard sync-center-panel">
+    <dialog
+      open
+      class="sync-center-dialog"
+      @click.self="close()"
+      @keydown="onKeydown"
+    >
+      <article
+        ref="dialogArticle"
+        tabindex="-1"
+        class="dialog-standard sync-center-panel"
+      >
         <header>
           <a
             href="#close"
@@ -109,8 +118,16 @@
 </template>
 
 <script>
+import { dialogFocusFirst, dialogTrapFocus } from "~~/utils/DialogFocus";
+import { formatDate as formatDateValue } from "~~/utils/Format";
+
 export default {
   emits: ["close"],
+  data() {
+    return {
+      restoreFocusElement: null,
+    };
+  },
   computed: {
     syncStore() {
       return SyncStore();
@@ -135,10 +152,21 @@ export default {
     },
   },
   mounted() {
-    document.addEventListener("keydown", this.onKeydown);
+    if (typeof document !== "undefined") {
+      this.restoreFocusElement =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+    }
+    this.$nextTick(() => dialogFocusFirst(this.$refs.dialogArticle));
   },
   beforeUnmount() {
-    document.removeEventListener("keydown", this.onKeydown);
+    if (
+      this.restoreFocusElement &&
+      document.contains(this.restoreFocusElement)
+    ) {
+      this.restoreFocusElement.focus();
+    }
   },
   methods: {
     close() {
@@ -146,8 +174,11 @@ export default {
     },
     onKeydown(event) {
       if (event.key === "Escape") {
+        event.preventDefault();
         this.close();
+        return;
       }
+      dialogTrapFocus(event, this.$refs.dialogArticle);
     },
     failureTarget(failure) {
       const d = failure.data || {};
@@ -160,13 +191,7 @@ export default {
       return failure.functionName;
     },
     formatDate(date) {
-      if (!date) return "";
-      const d = new Date(date);
-      const today = new Date();
-      const sameDay = d.toDateString() === today.toDateString();
-      return sameDay
-        ? d.toLocaleTimeString()
-        : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      return formatDateValue(date, { relativeToday: true });
     },
   },
 };

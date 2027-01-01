@@ -216,7 +216,7 @@
           :enableSelection="true"
           :showFolder="true"
           @focusGalleryItem="focusGalleryItem"
-          @onFileSelected="onFileSelected"
+          @onFileSelected="toggleSelection"
           :selectedFiles="selectedFiles"
         />
       </div>
@@ -237,14 +237,14 @@
         :selectedFiles="selectedFiles"
         :slideshow="slideshowMode"
         class="gallery-item-focus"
-        @onFileClosed="unFocusGalleryItem"
+        @onFileClosed="closeViewer"
       />
       <DialogConfirm
         v-if="activeOperation == 'confirm-delete'"
         title="Move to Trash"
-        :message="confirmMessage"
+        :message="fileDeleteStore.confirmMessage"
         @onConfirm="executeDelete"
-        @onCancel="activeOperation = ''"
+        @onCancel="cancelDelete"
       />
       <DialogMove
         v-if="activeOperation == 'move'"
@@ -260,13 +260,10 @@
   </SearchLayout>
 </template>
 
-<script setup>
-const authenticationStore = AuthenticationStore();
-</script>
-
 <script>
+import { ref } from "vue";
 import axios from "axios";
-import { debounce, filter, findIndex } from "lodash";
+import { debounce, filter } from "lodash";
 import Config from "~~/services/Config.ts";
 import { AuthService } from "~~/services/AuthService";
 import { BulkDownloadService } from "~~/services/BulkDownloadService";
@@ -280,7 +277,8 @@ import {
   SORT_DEFAULT,
   SORT_OPTIONS,
 } from "~~/utils/SearchFilters";
-import { slideshowSourceFiles } from "~~/utils/Slideshow";
+import { useSelection } from "~~/composables/useSelection";
+import { useGalleryViewer } from "~~/composables/useGalleryViewer";
 
 // Matches SEARCH_MAX_RESULTS on the server: the per-request maximum. More
 // results are fetched explicitly with the "Load more" button.
@@ -291,9 +289,40 @@ function placeLabel(place) {
 }
 
 export default {
+  setup() {
+    const authenticationStore = AuthenticationStore();
+    const fileDeleteStore = FileDeleteStore();
+    const files = ref([]);
+    const { selectedFiles, toggleSelection, clearSelection, selectAll } =
+      useSelection();
+    const {
+      displayFullScreen,
+      positionFocus,
+      viewerFiles,
+      slideshowMode,
+      focusGalleryItem,
+      clickedSlideshow,
+      closeViewer,
+    } = useGalleryViewer(files, selectedFiles);
+    return {
+      authenticationStore,
+      fileDeleteStore,
+      files,
+      selectedFiles,
+      toggleSelection,
+      clearSelection,
+      selectAll,
+      displayFullScreen,
+      positionFocus,
+      viewerFiles,
+      slideshowMode,
+      focusGalleryItem,
+      clickedSlideshow,
+      closeViewer,
+    };
+  },
   data() {
     return {
-      files: [],
       analysisFiltered: [],
       analysis: [],
       menuOpened: true,
@@ -327,13 +356,7 @@ export default {
       hasMore: false,
       pageSize: SEARCH_PAGE_SIZE,
       searchRequestId: 0,
-      selectedFiles: [],
-      displayFullScreen: false,
-      positionFocus: 0,
-      viewerFiles: [],
-      slideshowMode: false,
       activeOperation: "",
-      confirmMessage: "",
       bulkDownloading: false,
     };
   },
@@ -454,7 +477,7 @@ export default {
       const filters = this.buildFilters();
       if (Object.keys(filters).length === 0) {
         this.files = [];
-        this.selectedFiles = [];
+        this.clearSelection();
         this.total = 0;
         this.offset = 0;
         this.hasMore = false;
@@ -466,7 +489,7 @@ export default {
         this.loadingMore = true;
       } else {
         this.loading = true;
-        this.selectedFiles = [];
+        this.clearSelection();
       }
       try {
         const res = await axios.post(
@@ -569,49 +592,31 @@ export default {
       this.dateTo = new Date(event);
       this.onSearchFilterChanged();
     },
-    onFileSelected(file) {
-      const selectedIndex = findIndex(this.selectedFiles, { id: file.id });
-      if (selectedIndex < 0) {
-        this.selectedFiles.push(file);
-      } else {
-        this.selectedFiles.splice(selectedIndex, 1);
-      }
-    },
     clickedSelectAll() {
-      this.selectedFiles = [...this.files];
+      this.selectAll(this.files);
     },
     clickedDelete() {
-      if (this.selectedFiles.length === 1) {
-        this.confirmMessage = `Move the file to Trash? (Restorable for 30 days)\nFile: ${this.selectedFiles[0].filename}`;
-      } else {
-        this.confirmMessage = `Move the ${this.selectedFiles.length} selected files to Trash? (Restorable for 30 days)`;
-      }
+      if (this.selectedFiles.length === 0) return;
+      this.fileDeleteStore.requestDelete(
+        this.currentAccountId,
+        this.selectedFiles,
+      );
       this.activeOperation = "confirm-delete";
+    },
+    cancelDelete() {
+      this.fileDeleteStore.cancelDelete();
+      this.activeOperation = "";
     },
     async executeDelete() {
       this.activeOperation = "";
-      const fileIdList = this.selectedFiles.map((f) => f.id);
-      SyncStore().markFilesAsPending(fileIdList);
-      SyncStore().markOperationInProgress();
-      await axios
-        .post(
-          `${this.serverUrl}/accounts/${this.currentAccountId}/files/batch/operations/fileDelete`,
-          { fileIdList },
-          await AuthService.getAuthHeader(),
-        )
-        .then(() => {
-          this.selectedFiles = [];
-          EventBus.emit(EventTypes.ALERT_MESSAGE, {
-            text: "Moved to Trash",
-          });
-          this.fetchLabels();
-          this.fetchPlaces();
-          this.onSearchFilterChanged();
-        })
-        .catch((err) => {
-          SyncStore().clearFilesAsPending(fileIdList);
-          handleError(err);
-        });
+      const deleted = await this.fileDeleteStore.confirmPending({
+        serverUrl: this.serverUrl,
+      });
+      if (!deleted) return;
+      this.clearSelection();
+      this.fetchLabels();
+      this.fetchPlaces();
+      this.onSearchFilterChanged();
     },
     async clickedDownload() {
       if (this.bulkDownloading) return;
@@ -638,39 +643,14 @@ export default {
     },
     onAddToAlbumDone() {
       this.activeOperation = "";
-      this.selectedFiles = [];
+      this.clearSelection();
     },
     onMoveDone() {
       this.activeOperation = "";
-      this.selectedFiles = [];
+      this.clearSelection();
       this.fetchLabels();
       this.fetchPlaces();
       this.onSearchFilterChanged();
-    },
-    focusGalleryItem(file) {
-      if (!file) {
-        this.unFocusGalleryItem();
-        return;
-      }
-      this.slideshowMode = false;
-      this.viewerFiles = [];
-      this.displayFullScreen = true;
-      this.positionFocus = findIndex(this.files, { id: file.id });
-    },
-    clickedSlideshow() {
-      const source = slideshowSourceFiles(this.files, this.selectedFiles);
-      if (source.length === 0) {
-        return;
-      }
-      this.viewerFiles = source;
-      this.positionFocus = 0;
-      this.slideshowMode = true;
-      this.displayFullScreen = true;
-    },
-    unFocusGalleryItem(result) {
-      this.displayFullScreen = false;
-      this.slideshowMode = false;
-      this.viewerFiles = [];
     },
   },
 };
@@ -816,47 +796,4 @@ export default {
   margin: var(--space-base) 0;
 }
 
-@media (prefers-color-scheme: dark) {
-  .source-active {
-    background-color: var(--color-bg-hover);
-  }
-  .gallery-folders {
-    background-color: var(--color-bg-secondary);
-  }
-}
-@media (prefers-color-scheme: light) {
-  .source-active {
-    background-color: var(--color-bg-hover);
-  }
-  .gallery-folders {
-    background-color: var(--color-bg-secondary);
-  }
-}
-.gallery-item-focus {
-  background-color: black;
-  position: fixed;
-  top: 0em;
-  right: 0;
-  width: 100vw;
-  height: 100vh;
-}
-.search-file-list-file {
-  display: grid;
-  width: 100%;
-  grid-template-columns: 1fr auto;
-  margin-top: var(--space-sm);
-  padding-top: var(--space-sm);
-  padding-bottom: var(--space-sm);
-  border-top: 1px solid var(--color-border);
-}
-.search-file-list-file-name {
-  word-break: break-all;
-}
-.search-file-list-file-actions i {
-  padding-left: var(--space-base);
-  padding-right: var(--space-sm);
-}
-.search-item {
-  margin-top: var(--space-base);
-}
 </style>

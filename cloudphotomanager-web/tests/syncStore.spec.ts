@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import axios from "axios";
 
+import { EventBus, EventTypes } from "../services/EventBus";
 import { SyncStore } from "../stores/SyncStore";
 
 // Minimal WebSocket stand-in: the store only assigns handlers and reads
@@ -147,5 +149,55 @@ describe("SyncStore pending ids", () => {
     expect(store.monitoring).toBe(false);
     expect(store.wsConnected).toBe(false);
     expect(store.pendingFileIds).toEqual([]);
+  });
+});
+
+describe("SyncStore fetchFailures", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("reports failures by default", async () => {
+    const emitSpy = vi.spyOn(EventBus, "emit");
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(axios, "get").mockRejectedValue(new Error("network down"));
+
+    await SyncStore().fetchFailures();
+
+    expect(emitSpy).toHaveBeenCalledWith(
+      EventTypes.ALERT_MESSAGE,
+      expect.objectContaining({ type: "error", text: "network down" }),
+    );
+    logSpy.mockRestore();
+  });
+
+  it("stays silent for background polls", async () => {
+    const emitSpy = vi.spyOn(EventBus, "emit");
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(axios, "get").mockRejectedValue(new Error("network down"));
+
+    await SyncStore().fetchFailures({ background: true });
+
+    expect(emitSpy).not.toHaveBeenCalledWith(
+      EventTypes.ALERT_MESSAGE,
+      expect.anything(),
+    );
+    logSpy.mockRestore();
+  });
+
+  it("stores failure items and count on success", async () => {
+    vi.spyOn(axios, "get").mockResolvedValue({
+      data: { items: [{ id: "f1" }], count: 4 },
+    });
+
+    const store = SyncStore();
+    await store.fetchFailures({ background: true });
+
+    expect(store.failures).toEqual([{ id: "f1" }]);
+    expect(store.failuresCount).toBe(4);
   });
 });

@@ -296,7 +296,7 @@ export const SyncStore = defineStore("SyncStore", {
       }
     },
 
-    async fetchFailures() {
+    async fetchFailures(options: { background?: boolean } = {}) {
       try {
         const config = await Config.get();
         const res = await axios.get(
@@ -309,7 +309,9 @@ export const SyncStore = defineStore("SyncStore", {
             ? res.data.count
             : this.failures.length;
       } catch (err) {
-        handleError(err);
+        if (!options.background) {
+          handleError(err);
+        }
       }
     },
 

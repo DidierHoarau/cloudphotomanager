@@ -95,7 +95,7 @@
             :enableSelection="true"
             :showFolder="true"
             @focusGalleryItem="focusGalleryItem"
-            @onFileSelected="onFileSelected"
+            @onFileSelected="toggleSelection"
           />
           <button
             v-if="hasMore"
@@ -115,8 +115,8 @@
       :initialPosition="positionFocus"
       :selectedFiles="selectedFiles"
       class="album-item-focus"
-      @onFileClosed="displayFullScreen = false"
-      @onFileSelected="onFileSelected"
+      @onFileClosed="closeViewer"
+      @onFileSelected="toggleSelection"
     />
     <DialogAlbumSettings
       v-if="activeOperation === 'settings'"
@@ -136,28 +136,46 @@
   </div>
 </template>
 
-<script setup>
-const authenticationStore = AuthenticationStore();
-</script>
-
 <script>
-import { findIndex } from "lodash";
+import { ref } from "vue";
 import { AlbumService } from "~~/services/AlbumService";
 import { BulkDownloadService } from "~~/services/BulkDownloadService";
 import { handleError, EventBus, EventTypes } from "~~/services/EventBus";
 import { MediaUrls } from "~~/services/MediaUrls";
 import { localCache, TTL } from "~~/services/LocalCache";
+import { useSelection } from "~~/composables/useSelection";
+import { useGalleryViewer } from "~~/composables/useGalleryViewer";
 
 const PAGE_SIZE = 100;
 
 export default {
+  setup() {
+    const authenticationStore = AuthenticationStore();
+    const files = ref([]);
+    const { selectedFiles, toggleSelection, clearSelection } = useSelection();
+    const {
+      displayFullScreen,
+      positionFocus,
+      focusGalleryItem,
+      closeViewer,
+    } = useGalleryViewer(files, selectedFiles);
+    return {
+      authenticationStore,
+      files,
+      selectedFiles,
+      toggleSelection,
+      clearSelection,
+      displayFullScreen,
+      positionFocus,
+      focusGalleryItem,
+      closeViewer,
+    };
+  },
   data() {
     return {
       albumId: "",
       accountId: "",
       album: {},
-      files: [],
-      selectedFiles: [],
       page: 0,
       hasMore: false,
       loading: false,
@@ -165,8 +183,6 @@ export default {
       bulkDownloading: false,
       removing: false,
       moving: false,
-      displayFullScreen: false,
-      positionFocus: 0,
       activeOperation: "",
       requestEtag: "",
     };
@@ -250,14 +266,6 @@ export default {
         this.loadingMore = false;
       }
     },
-    onFileSelected(file) {
-      const selectedIndex = findIndex(this.selectedFiles, { id: file.id });
-      if (selectedIndex < 0) {
-        this.selectedFiles.push(file);
-      } else {
-        this.selectedFiles.splice(selectedIndex, 1);
-      }
-    },
     async clickedDownload() {
       if (this.bulkDownloading) return;
       this.bulkDownloading = true;
@@ -281,7 +289,7 @@ export default {
       try {
         const fileIds = this.selectedFiles.map((file) => file.id);
         await AlbumService.removeItems(this.accountId, this.albumId, fileIds);
-        this.selectedFiles = [];
+        this.clearSelection();
         EventBus.emit(EventTypes.ALERT_MESSAGE, {
           text: "Removed from album",
         });
@@ -308,14 +316,6 @@ export default {
       } finally {
         this.moving = false;
       }
-    },
-    focusGalleryItem(file) {
-      if (!file) {
-        this.displayFullScreen = false;
-        return;
-      }
-      this.displayFullScreen = true;
-      this.positionFocus = findIndex(this.files, { id: file.id });
     },
     onAlbumUpdated(album) {
       this.album = album;
@@ -438,12 +438,6 @@ export default {
   color: var(--color-primary);
 }
 .album-item-focus {
-  background-color: black;
-  position: fixed;
-  top: 0;
-  right: 0;
-  width: 100vw;
-  height: 100vh;
   z-index: 100;
 }
 @media (max-width: 900px) {

@@ -94,6 +94,8 @@
 
 <script>
 import { dialogFocusFirst, dialogTrapFocus } from "~~/utils/DialogFocus";
+import { formatDate as formatDateValue } from "~~/utils/Format";
+import { formatSize as formatSizeValue } from "~~/utils/Format";
 import {
   duplicateCaptureTime,
   suggestDuplicateKeep,
@@ -233,16 +235,10 @@ export default {
       return time === null ? null : new Date(time);
     },
     formatDate(date) {
-      if (!date) return "Unknown";
-      return new Date(date).toLocaleString();
+      return formatDateValue(date, { empty: "Unknown" });
     },
     formatSize(bytes) {
-      if (!bytes && bytes !== 0) return "Unknown";
-      if (bytes < 1024) return `${bytes} B`;
-      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-      if (bytes < 1024 * 1024 * 1024)
-        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-      return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      return formatSizeValue(bytes, { empty: "Unknown" });
     },
     onKeepChanged() {
       this.$emit("onKeepSelected", this.group.hash, this.localKeepId);

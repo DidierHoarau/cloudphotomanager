@@ -94,7 +94,7 @@
     </div>
     <div class="gallery-outtakes-section" v-if="outtakesCount > 0">
       <label class="outtakes-checkbox">
-        <input v-model="showOutakes" type="checkbox" />
+        <input v-model="showOuttakes" type="checkbox" />
         <span>OutTakes ({{ outtakesCount }})</span>
       </label>
     </div>
@@ -102,10 +102,10 @@
       <Loading v-if="loading" />
       <template v-else>
         <Gallery
-          :files="filterOuttakes(files)"
-          :duplicateCounts="duplicateCounts"
+          :files="filteredFiles"
+          :duplicateCounts="duplicateCountsStore.counts"
           @focusGalleryItem="focusGalleryItem"
-          @onFileSelected="onFileSelected"
+          @onFileSelected="toggleSelection"
           :selectedFiles="selectedFiles"
         />
         <div ref="sentinel" class="sentinel"></div>
@@ -120,14 +120,14 @@
       :slideshow="slideshowMode"
       class="gallery-item-focus"
       @onFileClosed="unFocusGalleryItem"
-      @onFileSelected="onFileSelected"
+      @onFileSelected="toggleSelection"
     />
     <DialogConfirm
       v-if="activeOperation == 'confirm-delete'"
       title="Move to Trash"
-      :message="confirmMessage"
+      :message="fileDeleteStore.confirmMessage"
       @onConfirm="executeDelete"
-      @onCancel="activeOperation = ''"
+      @onCancel="cancelDelete"
     />
     <DialogConfirm
       v-if="activeOperation == 'confirm-delete-folder'"
@@ -145,7 +145,7 @@
       v-if="activeOperation == 'select'"
       :selectedFiles="selectedFiles"
       :files="files"
-      :duplicateCounts="duplicateCounts"
+      :duplicateCounts="duplicateCountsStore.counts"
       @onDone="onDialogClosed"
     />
     <DialogAdvanced
@@ -174,28 +174,57 @@
   </div>
 </template>
 
-<script setup>
-const authenticationStore = AuthenticationStore();
-</script>
-
 <script>
+import { ref } from "vue";
 import axios from "axios";
-import { find, findIndex, filter } from "lodash";
+import { find } from "lodash";
 import Config from "~~/services/Config.ts";
 import { AuthService } from "~~/services/AuthService";
-import { DuplicateCountService } from "~~/services/DuplicateCountService";
 import { handleError, EventBus, EventTypes } from "~~/services/EventBus";
-import { FileUtils } from "~~/services/FileUtils";
 import { BulkDownloadService } from "~~/services/BulkDownloadService";
-import { slideshowSourceFiles } from "~~/utils/Slideshow";
 import { localCache, TTL } from "~~/services/LocalCache";
 import { MediaUrls } from "~~/services/MediaUrls";
+import { useSelection } from "~~/composables/useSelection";
+import { useGalleryViewer } from "~~/composables/useGalleryViewer";
 
 export default {
+  setup() {
+    const authenticationStore = AuthenticationStore();
+    const duplicateCountsStore = DuplicateCountsStore();
+    const fileDeleteStore = FileDeleteStore();
+    const files = ref([]);
+    const { selectedFiles, toggleSelection, clearSelection, removeByIds } =
+      useSelection();
+    const {
+      displayFullScreen,
+      positionFocus,
+      viewerFiles,
+      slideshowMode,
+      focusGalleryItem,
+      clickedSlideshow,
+      closeViewer,
+    } = useGalleryViewer(files, selectedFiles, { skipUnknown: true });
+    return {
+      authenticationStore,
+      duplicateCountsStore,
+      fileDeleteStore,
+      files,
+      selectedFiles,
+      toggleSelection,
+      clearSelection,
+      removeByIds,
+      displayFullScreen,
+      positionFocus,
+      viewerFiles,
+      slideshowMode,
+      focusGalleryItem,
+      clickedSlideshow,
+      closeViewer,
+    };
+  },
   data() {
     return {
       folder: {},
-      files: [],
       menuOpened: (() => {
         try {
           const saved = localStorage.getItem("galleryFolderListOpen");
@@ -206,17 +235,12 @@ export default {
         return true;
       })(),
       serverUrl: "",
-      selectedFiles: [],
       _requestSeq: 0,
       currentAccountId: "",
       currentFolderId: "",
       loading: false,
       activeOperation: "",
-      displayFullScreen: false,
-      positionFocus: 0,
-      viewerFiles: [],
-      slideshowMode: false,
-      showOutakes: false,
+      showOuttakes: false,
       outtakesCount: 0,
       includeSubFolders: false,
       sortOrder: "desc",
@@ -226,7 +250,6 @@ export default {
       hasMore: false,
       loadingMore: false,
       observer: null,
-      duplicateCounts: {},
       _onFolderUpdated: null,
       _onFileUpdated: null,
       _onFolderSelected: null,
@@ -235,7 +258,19 @@ export default {
       confirmMessage: "",
       _pendingDeleteFolderParentId: "",
       bulkDownloading: false,
+      _folderWatchStop: null,
+      _fileIdWatchStop: null,
+      _fileIdTimer: null,
+      _unmounted: false,
     };
+  },
+  computed: {
+    filteredFiles() {
+      if (this.showOuttakes) {
+        return this.files;
+      }
+      return this.files.filter((file) => !file.isOuttake);
+    },
   },
   async created() {
     this.serverUrl = Config.sync.SERVER_URL;
@@ -290,28 +325,22 @@ export default {
       ) {
         const removedSet = new Set(affectedFileIds);
         this.files = this.files.filter((f) => !removedSet.has(f.id));
-        this.selectedFiles = this.selectedFiles.filter(
-          (f) => !removedSet.has(f.id),
-        );
+        this.removeByIds(affectedFileIds);
         this.outtakesCount = this.files.filter((f) => f.isOuttake).length;
-        DuplicateCountService.invalidate(
-          this.currentAccountId,
-          affectedFileIds,
-        );
-        this.duplicateCounts = Object.fromEntries(
-          Object.entries(this.duplicateCounts).filter(
-            ([id]) => !removedSet.has(id),
-          ),
-        );
+        this.duplicateCountsStore.removeFiles(affectedFileIds);
         // Deleting a file can only lower the duplicate count of the files
         // that were its duplicates, so refetch only those still visible —
         // never the whole page (non-duplicates can never become duplicates).
         const visibleIds = new Set(this.files.map((f) => f.id));
-        const stillDuplicateIds = Object.keys(this.duplicateCounts).filter(
-          (id) => visibleIds.has(id),
-        );
+        const stillDuplicateIds = Object.keys(
+          this.duplicateCountsStore.counts,
+        ).filter((id) => visibleIds.has(id));
         if (stillDuplicateIds.length > 0) {
-          this.refreshDuplicateCounts(stillDuplicateIds);
+          this.duplicateCountsStore.refresh({
+            accountId: this.currentAccountId,
+            folderId: this.currentFolderId,
+            fileIds: stillDuplicateIds,
+          });
         }
         return;
       }
@@ -364,39 +393,39 @@ export default {
         });
       }
     }
-    watch(
-      () => useRoute().query.folderId,
+    const watchRoute = useRoute();
+    this._folderWatchStop = watch(
+      () => watchRoute.query.folderId,
       () => {
-        if (this.currentFolderId !== useRoute().query.folderId) {
-          this.displayFullScreen = false;
-          this.slideshowMode = false;
-          this.viewerFiles = [];
-          this.fetchFiles(
-            useRoute().query.accountId,
-            useRoute().query.folderId,
-          );
+        if (this.currentFolderId !== watchRoute.query.folderId) {
+          this.closeViewer();
+          this.fetchFiles(watchRoute.query.accountId, watchRoute.query.folderId);
         }
       },
     );
-    watch(
-      () => useRoute().query.fileId,
-      () => {
-        setTimeout(async () => {
-          if (useRoute().query.fileId) {
-            if (!this.displayFullScreen) {
-              await this.fetchFiles(
-                useRoute().query.accountId,
-                useRoute().query.folderId,
-              );
-            }
-            this.focusGalleryItem(
-              find(this.files, { id: useRoute().query.fileId }),
-            );
-          } else {
-            this.displayFullScreen = false;
-            this.slideshowMode = false;
-            this.viewerFiles = [];
+    this._fileIdWatchStop = watch(
+      () => watchRoute.query.fileId,
+      (fileId) => {
+        if (this._fileIdTimer) {
+          clearTimeout(this._fileIdTimer);
+          this._fileIdTimer = null;
+        }
+        if (!fileId) {
+          this.closeViewer();
+          return;
+        }
+        const accountId = watchRoute.query.accountId;
+        const folderId = watchRoute.query.folderId;
+        this._fileIdTimer = setTimeout(async () => {
+          this._fileIdTimer = null;
+          if (this._unmounted) return;
+          if (useRoute().query.fileId !== fileId) return;
+          if (!this.displayFullScreen) {
+            await this.fetchFiles(accountId, folderId);
           }
+          if (this._unmounted) return;
+          if (useRoute().query.fileId !== fileId) return;
+          this.focusGalleryItem(find(this.files, { id: fileId }));
         }, 500);
       },
     );
@@ -428,6 +457,17 @@ export default {
     },
   },
   beforeUnmount() {
+    this._unmounted = true;
+    if (this._fileIdTimer) {
+      clearTimeout(this._fileIdTimer);
+      this._fileIdTimer = null;
+    }
+    if (this._folderWatchStop) {
+      this._folderWatchStop();
+    }
+    if (this._fileIdWatchStop) {
+      this._fileIdWatchStop();
+    }
     if (this.observer) {
       this.observer.disconnect();
     }
@@ -443,12 +483,6 @@ export default {
       if (this.observer && this.$refs.sentinel) {
         this.observer.observe(this.$refs.sentinel);
       }
-    },
-    filterOuttakes(files) {
-      if (!this.showOutakes) {
-        return filter(files, { isOuttake: false });
-      }
-      return files;
     },
     _markOuttakes(files) {
       let count = 0;
@@ -491,47 +525,6 @@ export default {
         .catch(() => {});
       return { files, total };
     },
-    scheduleDuplicateCountLoad(newFiles) {
-      if (!this.currentAccountId || !newFiles || newFiles.length === 0) {
-        return;
-      }
-      const accountId = this.currentAccountId;
-      const idsToFetch = [];
-      const cached = {};
-      for (const file of newFiles) {
-        const cachedCount = DuplicateCountService.getCached(accountId, file.id);
-        if (cachedCount === undefined) {
-          idsToFetch.push(file.id);
-        } else if (cachedCount >= 2) {
-          cached[file.id] = cachedCount;
-        }
-      }
-      if (Object.keys(cached).length > 0) {
-        this.duplicateCounts = { ...this.duplicateCounts, ...cached };
-      }
-      if (idsToFetch.length === 0) {
-        return;
-      }
-      DuplicateCountService.request(accountId, idsToFetch).then((counts) => {
-        if (this.currentAccountId !== accountId) return;
-        if (!counts || Object.keys(counts).length === 0) return;
-        this.duplicateCounts = { ...this.duplicateCounts, ...counts };
-      });
-    },
-    refreshDuplicateCounts(fileIds) {
-      if (!this.currentAccountId || !fileIds || fileIds.length === 0) return;
-      DuplicateCountService.invalidate(this.currentAccountId, fileIds);
-      const accountId = this.currentAccountId;
-      DuplicateCountService.request(accountId, fileIds).then((counts) => {
-        if (this.currentAccountId !== accountId) return;
-        // Remove ids that no longer have duplicates, then merge new counts.
-        const next = { ...this.duplicateCounts };
-        for (const id of fileIds) {
-          if (!(id in counts)) delete next[id];
-        }
-        this.duplicateCounts = { ...next, ...counts };
-      });
-    },
     async fetchFiles(accountId, folderId, forceLoading = false) {
       const seq = ++this._requestSeq;
       const isFolderChange =
@@ -540,9 +533,9 @@ export default {
       if (forceLoading || isFolderChange) {
         this.currentAccountId = accountId;
         this.currentFolderId = folderId;
-        this.selectedFiles = [];
+        this.clearSelection();
         this.files = [];
-        this.duplicateCounts = {};
+        this.duplicateCountsStore.resetFor(accountId, folderId);
         this.currentPage = 0;
         this.hasMore = false;
         this.loading = true;
@@ -575,7 +568,11 @@ export default {
           this.currentPage = 0;
           this.hasMore = cached.total > this.pageSize;
           this.loading = false; // show cached files immediately
-          this.scheduleDuplicateCountLoad(cachedFiles);
+          this.duplicateCountsStore.scheduleLoad({
+            accountId,
+            folderId,
+            files: cachedFiles,
+          });
         }
       }
 
@@ -587,7 +584,11 @@ export default {
           this.files = newFiles;
           this.currentPage = 0;
           this.hasMore = total > (this.currentPage + 1) * this.pageSize;
-          this.scheduleDuplicateCountLoad(newFiles);
+          this.duplicateCountsStore.scheduleLoad({
+            accountId,
+            folderId,
+            files: newFiles,
+          });
         }
       } catch (err) {
         handleError(err);
@@ -626,7 +627,11 @@ export default {
         this.files = [...this.files, ...newFiles];
         this.currentPage = nextPage;
         this.hasMore = total > (nextPage + 1) * this.pageSize;
-        this.scheduleDuplicateCountLoad(newFiles);
+        this.duplicateCountsStore.scheduleLoad({
+          accountId,
+          folderId,
+          files: newFiles,
+        });
       } catch (err) {
         handleError(err);
       } finally {
@@ -661,7 +666,11 @@ export default {
         this.outtakesCount = this._markOuttakes(newFiles);
         this.files = newFiles;
         this.hasMore = total > newFiles.length;
-        this.scheduleDuplicateCountLoad(newFiles);
+        this.duplicateCountsStore.scheduleLoad({
+          accountId,
+          folderId,
+          files: newFiles,
+        });
       } catch (err) {
         handleError(err);
       } finally {
@@ -671,56 +680,10 @@ export default {
         }
       }
     },
-    async clickedRefresh() {
-      await axios
-        .put(
-          `${Config.sync.SERVER_URL}/accounts/${
-            this.currentAccountId
-          }/folders/${this.currentFolderId}/sync`,
-          {},
-          await AuthService.getAuthHeader(),
-        )
-        .catch(handleError);
-      this.fetchFiles(this.currentAccountId, this.currentFolderId, true);
-      EventBus.emit(EventTypes.FOLDER_UPDATED, {});
-    },
-    onFileSelected(file) {
-      const selectedIndex = findIndex(this.selectedFiles, { id: file.id });
-      if (selectedIndex < 0) {
-        this.selectedFiles.push(file);
-      } else {
-        this.selectedFiles.splice(selectedIndex, 1);
-      }
-    },
     onFolderSelected(event) {
       useRouter().push({
         query: { accountId: event.folder.accountId, folderId: event.folder.id },
       });
-    },
-    focusGalleryItem(file) {
-      if (!file) {
-        this.displayFullScreen = false;
-        this.slideshowMode = false;
-        this.viewerFiles = [];
-        return;
-      }
-      if (FileUtils.getType(file) === "unknown") {
-        return;
-      }
-      this.slideshowMode = false;
-      this.viewerFiles = [];
-      this.displayFullScreen = true;
-      this.positionFocus = findIndex(this.files, { id: file.id });
-    },
-    clickedSlideshow() {
-      const source = slideshowSourceFiles(this.files, this.selectedFiles);
-      if (source.length === 0) {
-        return;
-      }
-      this.viewerFiles = source;
-      this.positionFocus = 0;
-      this.slideshowMode = true;
-      this.displayFullScreen = true;
     },
     unFocusGalleryItem() {
       useRouter().push({
@@ -729,9 +692,7 @@ export default {
           folderId: this.currentFolderId,
         },
       });
-      this.displayFullScreen = false;
-      this.slideshowMode = false;
-      this.viewerFiles = [];
+      this.closeViewer();
     },
     openListMenu() {
       this.menuOpened = !this.menuOpened;
@@ -744,11 +705,11 @@ export default {
     onDialogClosed(result) {
       this.activeOperation = "";
       if (result && result.status === "invalidated") {
-        this.selectedFiles = [];
+        this.clearSelection();
       }
     },
     onOperationDone() {
-      this.selectedFiles = [];
+      this.clearSelection();
       this.activeOperation = "";
     },
     onFolderActionsDone(result) {
@@ -769,7 +730,7 @@ export default {
     },
     onAddToAlbumDone() {
       this.activeOperation = "";
-      this.selectedFiles = [];
+      this.clearSelection();
     },
     clickedSelect() {
       this.activeOperation = "select";
@@ -831,38 +792,25 @@ export default {
       }
     },
     clickedDelete() {
-      if (this.selectedFiles.length === 1) {
-        this.confirmMessage = `Move the file to Trash? (Restorable for 30 days)\nFile: ${this.selectedFiles[0].filename}`;
-      } else {
-        this.confirmMessage = `Move the ${this.selectedFiles.length} selected files to Trash? (Restorable for 30 days)`;
-      }
+      if (this.selectedFiles.length === 0) return;
+      this.fileDeleteStore.requestDelete(
+        this.currentAccountId,
+        this.selectedFiles,
+      );
       this.activeOperation = "confirm-delete";
+    },
+    cancelDelete() {
+      this.fileDeleteStore.cancelDelete();
+      this.activeOperation = "";
     },
     async executeDelete() {
       this.activeOperation = "";
-      const fileIdList = this.selectedFiles.map((f) => f.id);
-      SyncStore().markFilesAsPending(fileIdList);
-      SyncStore().markOperationInProgress();
-      await axios
-        .post(
-          `${Config.sync.SERVER_URL}/accounts/${
-            this.currentAccountId
-          }/files/batch/operations/fileDelete`,
-          {
-            fileIdList,
-          },
-          await AuthService.getAuthHeader(),
-        )
-        .then(() => {
-          this.selectedFiles = [];
-          EventBus.emit(EventTypes.ALERT_MESSAGE, {
-            text: "Moved to Trash",
-          });
-        })
-        .catch((err) => {
-          SyncStore().clearFilesAsPending(fileIdList);
-          handleError(err);
-        });
+      const deleted = await this.fileDeleteStore.confirmPending({
+        serverUrl: this.serverUrl || Config.sync.SERVER_URL,
+      });
+      if (deleted) {
+        this.clearSelection();
+      }
     },
     clickedDeleteFolder() {
       const parentFolder = FoldersStore().getParentFolder(this.folder);
@@ -1126,38 +1074,19 @@ export default {
   }
 }
 
-@media (prefers-color-scheme: dark) {
-  .gallery-folders-toggle {
-    background-color: var(--color-bg-secondary);
-    border-color: var(--color-border);
-  }
-  .gallery-folders-toggle:hover {
-    background-color: var(--color-bg-hover);
-  }
-  .gallery-folders {
-    background-color: var(--color-bg);
-    border-right: 1px solid var(--color-border-light);
-  }
+.gallery-folders-toggle {
+  background-color: var(--color-bg-secondary);
+  border-color: var(--color-border);
 }
-@media (prefers-color-scheme: light) {
-  .gallery-folders-toggle {
-    background-color: var(--color-bg-secondary);
-    border-color: var(--color-border);
-  }
-  .gallery-folders-toggle:hover {
-    background-color: var(--color-bg-hover);
-  }
-  .gallery-folders {
-    background-color: var(--color-bg-secondary);
-  }
+.gallery-folders-toggle:hover {
+  background-color: var(--color-bg-hover);
 }
-.gallery-item-focus {
-  background-color: black;
-  position: fixed;
-  top: 0em;
-  right: 0;
-  width: 100vw;
-  height: 100vh;
+.gallery-folders {
+  background-color: var(--color-bg-secondary);
+}
+:root[data-theme="dark"] .gallery-folders {
+  background-color: var(--color-bg);
+  border-right: 1px solid var(--color-border-light);
 }
 
 .gallery-files-actions kbd {

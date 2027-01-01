@@ -209,6 +209,9 @@ import { GeoUtils } from "~~/services/GeoUtils";
 import { FileUtils } from "~~/services/FileUtils";
 import { handleError, EventBus, EventTypes } from "~~/services/EventBus";
 import { dialogFocusFirst, dialogTrapFocus } from "~~/utils/DialogFocus";
+import { copyText as copyTextUtil } from "~~/utils/Clipboard";
+import { formatDate as formatDateValue } from "~~/utils/Format";
+import { formatSize as formatSizeValue } from "~~/utils/Format";
 import {
   canRetryEnrichment,
   enrichmentErrorText,
@@ -230,6 +233,7 @@ export default {
       confirmDeleteMessage: "",
       pendingDeleteDup: null,
       copiedKey: null,
+      copyResetTimer: null,
       serverUrl: "",
       retryingEnrichment: false,
       localEnrichmentStatus: null,
@@ -256,6 +260,10 @@ export default {
     await this.loadDuplicates();
   },
   beforeUnmount() {
+    if (this.copyResetTimer) {
+      clearTimeout(this.copyResetTimer);
+      this.copyResetTimer = null;
+    }
     if (typeof window !== "undefined") {
       window.removeEventListener("online", this.onNetworkOnline);
       window.removeEventListener("offline", this.onNetworkOffline);
@@ -300,7 +308,6 @@ export default {
         EventBus.emit(EventTypes.ALERT_MESSAGE, {
           text: "Label enrichment re-queued",
         });
-        this.$emit("onEnrichmentRetried", this.file.id);
       } catch (err) {
         handleError(err);
       } finally {
@@ -317,36 +324,23 @@ export default {
       };
     },
     formatDate(date) {
-      if (!date) return "Unknown";
-      return new Date(date).toLocaleString();
+      return formatDateValue(date, { empty: "Unknown" });
     },
     formatSize(bytes) {
-      if (!bytes && bytes !== 0) return "Unknown";
-      if (bytes < 1024) return `${bytes} B`;
-      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-      if (bytes < 1024 * 1024 * 1024)
-        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-      return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      return formatSizeValue(bytes, { empty: "Unknown" });
     },
     folderLink(accountId, folderId) {
       return { path: "/gallery", query: { accountId, folderId } };
     },
     async copyText(value, key) {
       try {
-        if (navigator.clipboard && window.isSecureContext) {
-          await navigator.clipboard.writeText(value);
-        } else {
-          const textarea = document.createElement("textarea");
-          textarea.value = value;
-          textarea.style.position = "fixed";
-          textarea.style.opacity = "0";
-          document.body.appendChild(textarea);
-          textarea.select();
-          document.execCommand("copy");
-          document.body.removeChild(textarea);
-        }
+        await copyTextUtil(value);
         this.copiedKey = key;
-        setTimeout(() => {
+        if (this.copyResetTimer) {
+          clearTimeout(this.copyResetTimer);
+        }
+        this.copyResetTimer = setTimeout(() => {
+          this.copyResetTimer = null;
           if (this.copiedKey === key) this.copiedKey = null;
         }, 1500);
       } catch (err) {
@@ -382,28 +376,20 @@ export default {
       const dup = this.pendingDeleteDup;
       if (!dup) return;
       this.pendingDeleteDup = null;
-      SyncStore().markFilesAsPending([dup.id]);
-      SyncStore().markOperationInProgress();
-      try {
-        await axios.post(
-          `${(await Config.get()).SERVER_URL}/accounts/${dup.accountId}/files/batch/operations/fileDelete`,
-          { fileIdList: [dup.id] },
-          await AuthService.getAuthHeader(),
+      const serverUrl = this.serverUrl || (await Config.get()).SERVER_URL;
+      const deleted = await FileDeleteStore().deleteFiles({
+        accountId: dup.accountId,
+        fileIds: [dup.id],
+        serverUrl,
+      });
+      if (!deleted) return;
+      // Remove from local list
+      if (this.duplicates && this.duplicates.files) {
+        this.duplicates.files = this.duplicates.files.filter(
+          (f) => f.id !== dup.id,
         );
-        EventBus.emit(EventTypes.ALERT_MESSAGE, {
-          text: "Moved to Trash",
-        });
-        // Remove from local list
-        if (this.duplicates && this.duplicates.files) {
-          this.duplicates.files = this.duplicates.files.filter(
-            (f) => f.id !== dup.id,
-          );
-        }
-        this.$emit("onDuplicateDeleted", dup.id);
-      } catch (err) {
-        SyncStore().clearFilesAsPending([dup.id]);
-        handleError(err);
       }
+      this.$emit("onDuplicateDeleted", dup.id);
     },
     isDupProcessing(fileId) {
       return SyncStore().isFileProcessing(fileId);
@@ -524,15 +510,6 @@ export default {
 </script>
 
 <style scoped>
-.confirm-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--color-overlay);
-}
 .dialog-keywords {
   display: flex;
   flex-wrap: wrap;

@@ -78,25 +78,24 @@
         :selectedFiles="[]"
         :slideshow="slideshowMode"
         class="gallery-item-focus"
-        @onFileClosed="unFocusGalleryItem"
+        @onFileClosed="closeViewer"
       />
     </div>
   </SearchLayout>
 </template>
 
-<script setup>
-const { isOnline } = useNetworkStatus();
-</script>
-
 <script>
+import { ref } from "vue";
 import axios from "axios";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { debounce, findIndex } from "lodash";
+import { debounce } from "lodash";
 import Config from "~~/services/Config.ts";
 import { AuthService } from "~~/services/AuthService";
 import { handleError } from "~~/services/EventBus";
 import { dialogFocusFirst, dialogTrapFocus } from "~~/utils/DialogFocus";
+import { useNetworkStatus } from "~~/composables/useNetworkStatus";
+import { useGalleryViewer } from "~~/composables/useGalleryViewer";
 import {
   cellSearchQuery,
   cellSubBbox,
@@ -108,6 +107,30 @@ import {
 } from "~~/services/MapUtils";
 
 export default {
+  setup() {
+    const { isOnline } = useNetworkStatus();
+    const cellFiles = ref([]);
+    const {
+      displayFullScreen,
+      positionFocus,
+      slideshowMode,
+      focusGalleryItem,
+      clickedSlideshow,
+      closeViewer,
+    } = useGalleryViewer(cellFiles, null, {
+      getSlideshowFiles: () => cellFiles.value,
+    });
+    return {
+      isOnline,
+      cellFiles,
+      displayFullScreen,
+      positionFocus,
+      slideshowMode,
+      focusGalleryItem,
+      clickedSlideshow,
+      closeViewer,
+    };
+  },
   data() {
     return {
       serverUrl: "",
@@ -127,14 +150,9 @@ export default {
       cellDialogOpen: false,
       cellRequestId: 0,
       selectedCell: null,
-      cellFiles: [],
       cellBbox: null,
       loadingCell: false,
       restoreFocusElement: null,
-      // Full-screen viewer
-      displayFullScreen: false,
-      positionFocus: 0,
-      slideshowMode: false,
     };
   },
   computed: {
@@ -490,24 +508,6 @@ export default {
       }
       dialogTrapFocus(event, this.$refs.cellDialog);
     },
-    focusGalleryItem(file) {
-      if (!file) {
-        this.unFocusGalleryItem();
-        return;
-      }
-      this.slideshowMode = false;
-      this.positionFocus = findIndex(this.cellFiles, { id: file.id });
-      this.displayFullScreen = true;
-    },
-    clickedSlideshow() {
-      this.positionFocus = 0;
-      this.slideshowMode = true;
-      this.displayFullScreen = true;
-    },
-    unFocusGalleryItem() {
-      this.displayFullScreen = false;
-      this.slideshowMode = false;
-    },
   },
 };
 </script>
@@ -585,12 +585,6 @@ export default {
   margin-bottom: var(--space-sm);
 }
 .gallery-item-focus {
-  background-color: black;
-  position: fixed;
-  top: 0;
-  right: 0;
-  width: 100vw;
-  height: 100vh;
   z-index: 1100;
 }
 </style>
