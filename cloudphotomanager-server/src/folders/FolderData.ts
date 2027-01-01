@@ -17,6 +17,7 @@ let cacheAccountsFolders: any = {};
 let cacheAccountsFoldersCounts: any = {};
 let onCacheRefreshed: (() => void) | null = null;
 const dirtyCountAccounts = new Set<string>();
+const dirtyFolderAccounts = new Set<string>();
 
 export function FolderDataRegisterOnCacheRefreshed(fn: () => void): void {
   onCacheRefreshed = fn;
@@ -90,7 +91,7 @@ export async function FolderDataAdd(
     apply();
     return folder;
   } finally {
-    FolderDataCacheFoldersDebounced();
+    FolderDataCacheFoldersDebounced(folder.accountId);
     span.end();
   }
 }
@@ -188,7 +189,9 @@ export async function FolderDataAddBatch(
     apply();
     return stored;
   } finally {
-    FolderDataCacheFoldersDebounced();
+    for (const accountId of new Set(folders.map((folder) => folder.accountId))) {
+      FolderDataCacheFoldersDebounced(accountId);
+    }
     span.end();
   }
 }
@@ -299,7 +302,7 @@ export async function FolderDataUpdate(context: Span, folder: Folder) {
       folder.accountId,
     ],
   );
-  FolderDataCacheFoldersDebounced();
+  FolderDataCacheFoldersDebounced(folder.accountId);
   span.end();
 }
 
@@ -417,7 +420,7 @@ export async function FolderDataDelete(
     "DELETE FROM folders WHERE accountId = ? AND id = ?",
     [accountId, id],
   );
-  FolderDataCacheFoldersDebounced();
+  FolderDataCacheFoldersDebounced(accountId);
   span.end();
 }
 
@@ -510,7 +513,7 @@ export async function FolderDataDeletePathRecursive(
     );
     apply();
   } finally {
-    FolderDataCacheFoldersDebounced();
+    FolderDataCacheFoldersDebounced(accountId);
     FolderDataCacheCountsMarkDirty(accountId);
     span.end();
   }
@@ -538,7 +541,7 @@ export async function FolderDataDeletePathRecursiveBatch(
     });
     apply();
   } finally {
-    FolderDataCacheFoldersDebounced();
+    FolderDataCacheFoldersDebounced(accountId);
     FolderDataCacheCountsMarkDirty(accountId);
     span.end();
   }
@@ -744,24 +747,60 @@ export async function FolderDataRenameSubtree(
     const root = folderIdMap.get(folderRows[0].id);
     return { folderId: root.newId, fileIdMoves };
   } finally {
-    FolderDataCacheFoldersDebounced();
+    FolderDataCacheFoldersDebounced(accountId);
     FolderDataCacheCountsMarkDirty(accountId);
     span.end();
   }
+}
+
+export async function FolderDataRefreshCacheForAccount(
+  context: Span,
+  accountId: string,
+): Promise<void> {
+  const span = OTelTracer().startSpan(
+    "FolderDataRefreshCacheForAccount",
+    context,
+  );
+  try {
+    const folders = await FolderDataListForAccount(span, accountId);
+    const counts = await FolderDataListCountsForAccount(span, accountId);
+    cacheAccountsFolders[accountId] = folders;
+    cacheAccountsFoldersCounts[accountId] = counts;
+  } finally {
+    span.end();
+  }
+}
+
+export function FolderDataCacheForgetAccount(accountId: string): void {
+  delete cacheAccountsFolders[accountId];
+  delete cacheAccountsFoldersCounts[accountId];
+  dirtyCountAccounts.delete(accountId);
+  dirtyFolderAccounts.delete(accountId);
 }
 
 export async function FolderDataRefreshCacheFolders(
   context: Span,
 ): Promise<void> {
   const span = OTelTracer().startSpan("FolderDataRefreshCacheFolders", context);
-  const newCache: any = {};
-  const accounts = await AccountDataList(span);
-  for (const account of accounts) {
-    newCache[account.id] = await FolderDataListForAccount(span, account.id);
+  try {
+    const accounts = await AccountDataList(span);
+    const accountIds = new Set(accounts.map((account) => account.id));
+    for (const account of accounts) {
+      await FolderDataRefreshCacheForAccount(span, account.id);
+    }
+    for (const key of Object.keys(cacheAccountsFolders)) {
+      if (!accountIds.has(key)) {
+        delete cacheAccountsFolders[key];
+      }
+    }
+    for (const key of Object.keys(cacheAccountsFoldersCounts)) {
+      if (!accountIds.has(key)) {
+        delete cacheAccountsFoldersCounts[key];
+      }
+    }
+  } finally {
+    span.end();
   }
-  cacheAccountsFolders = newCache;
-  await FolderDataRefreshCacheFoldersCounts(span);
-  span.end();
 }
 
 export async function FolderDataRefreshCacheFoldersCounts(
@@ -800,7 +839,7 @@ export function FolderDataCacheCountsMarkDirty(accountId: string): void {
 
 // Test hook: flushes the pending debounced refreshes and waits for them.
 export async function FolderDataCacheCountsFlush(): Promise<void> {
-  await Promise.resolve(FolderDataCacheFoldersDebounced.flush());
+  await Promise.resolve(FolderDataCacheFoldersFlushDebounced.flush());
   await Promise.resolve(FolderDataCacheCountsDebounced.flush());
 }
 
@@ -840,11 +879,23 @@ function rebaseCloudPath(
   return idCloud;
 }
 
-const FolderDataCacheFoldersDebounced = debounce(
+export function FolderDataCacheFoldersDebounced(accountId: string): void {
+  if (!accountId) {
+    return;
+  }
+  dirtyFolderAccounts.add(accountId);
+  FolderDataCacheFoldersFlushDebounced();
+}
+
+const FolderDataCacheFoldersFlushDebounced = debounce(
   async () => {
     const span = OTelTracer().startSpan("FolderDataCacheFolders");
     try {
-      await FolderDataRefreshCacheFolders(span);
+      const accounts = Array.from(dirtyFolderAccounts);
+      dirtyFolderAccounts.clear();
+      for (const accountId of accounts) {
+        await FolderDataRefreshCacheForAccount(span, accountId);
+      }
     } finally {
       span.end();
     }

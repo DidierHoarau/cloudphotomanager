@@ -32,10 +32,36 @@ const wsClients = new Map<
   { userId: string; tokenVersion: number; tokenExp?: number }
 >();
 
+// Viewer permission snapshot cached per session (userId + tokenVersion) so a
+// broadcast does not re-query the DB for every connected client. Invalidated
+// on socket revocation (logout, password/permission change, user delete) and
+// when the folder cache is refreshed (recursive grant subtree membership may
+// have changed).
+const viewerSessionCache = new Map<
+  string,
+  { permissionContext: UserPermissionContext }
+>();
+let viewerSessionGeneration = 0;
+
+export function SyncRoutesViewerCacheInvalidate(userId?: string): void {
+  viewerSessionGeneration += 1;
+  if (!userId) {
+    viewerSessionCache.clear();
+    return;
+  }
+  const prefix = `${userId}:`;
+  for (const key of Array.from(viewerSessionCache.keys())) {
+    if (key.startsWith(prefix)) {
+      viewerSessionCache.delete(key);
+    }
+  }
+}
+
 // Closes every live socket of a user. Called when the user is deleted or its
 // sessions are revoked (logout, password/permission change) so the client
 // stops receiving data immediately instead of on the next broadcast.
 export function SyncRoutesCloseUserSockets(userId: string): void {
+  SyncRoutesViewerCacheInvalidate(userId);
   for (const [client, entry] of wsClients) {
     if (entry.userId !== userId) {
       continue;
@@ -297,7 +323,8 @@ async function broadcastToClient(
   if (client.readyState !== 1 /* OPEN */) {
     return;
   }
-  if (!(await wsSessionIsValid(span, entry))) {
+  const permissionContext = await viewerSessionGet(span, entry);
+  if (!permissionContext) {
     wsClients.delete(client);
     try {
       client.close(1008, "Session revoked");
@@ -306,7 +333,11 @@ async function broadcastToClient(
     }
     return;
   }
-  const cache = await viewerCacheGet(span, entry.userId);
+  const cache: ViewerPermissionCache = {
+    permissionContext,
+    folderRefs: new Map(),
+    fileFolderIds: new Map(),
+  };
   const filtered = await messageForViewer(span, cache, message);
   if (filtered === null) {
     return;
@@ -318,23 +349,37 @@ async function broadcastToClient(
   }
 }
 
-// Revalidates the live session of a socket: the user must still exist, the
-// token must not be expired and its version must match the current one.
-async function wsSessionIsValid(
+// Resolves the session of a socket: the token must not be expired, the user
+// must still exist with the same tokenVersion and its permission context is
+// cached per session. On a cache hit no DB query is issued.
+async function viewerSessionGet(
   span: Span,
   entry: { userId: string; tokenVersion: number; tokenExp?: number },
-): Promise<boolean> {
+): Promise<UserPermissionContext | null> {
   if (
     entry.tokenExp &&
     entry.tokenExp <= Math.floor(Date.now() / 1000)
   ) {
-    return false;
+    return null;
   }
+  const key = `${entry.userId}:${entry.tokenVersion ?? 0}`;
+  const cached = viewerSessionCache.get(key);
+  if (cached) {
+    return cached.permissionContext;
+  }
+  const generation = viewerSessionGeneration;
   const user = await UserDataGet(span, entry.userId);
   if (!user) {
-    return false;
+    return null;
   }
-  return (user.tokenVersion ?? 0) === (entry.tokenVersion ?? 0);
+  if ((user.tokenVersion ?? 0) !== (entry.tokenVersion ?? 0)) {
+    return null;
+  }
+  const permissionContext = await UserPermissionContextGet(span, entry.userId);
+  if (generation === viewerSessionGeneration) {
+    viewerSessionCache.set(key, { permissionContext });
+  }
+  return permissionContext;
 }
 
 export class SyncRoutes {
@@ -344,9 +389,10 @@ export class SyncRoutes {
     SyncQueueRegisterBroadcast(broadcastToClients);
     SyncFailuresRegisterBroadcast(broadcastToClients);
     // Notify clients when folder cache is refreshed
-    FolderDataRegisterOnCacheRefreshed(() =>
-      broadcastToClients({ type: "folder_cache_updated" }),
-    );
+    FolderDataRegisterOnCacheRefreshed(() => {
+      SyncRoutesViewerCacheInvalidate();
+      broadcastToClients({ type: "folder_cache_updated" });
+    });
 
     //
     fastify.get("/status", async (req, res) => {
@@ -443,14 +489,24 @@ export class SyncRoutes {
       }
       const span = OTelTracer().startSpan("SyncRoutesWsConnect");
       try {
-        wsClients.set(socket, {
+        const entry = {
           userId: userSession.userId,
           tokenVersion: userSession.tokenVersion ?? 0,
           tokenExp: userSession.tokenExp,
-        });
+        };
+        const permissionContext = await viewerSessionGet(span, entry);
+        if (!permissionContext) {
+          socket.close(1008, "Unauthorized");
+          return;
+        }
+        wsClients.set(socket, entry);
 
         // Send current state immediately on connect, filtered for this user.
-        const cache = await viewerCacheGet(span, userSession.userId);
+        const cache: ViewerPermissionCache = {
+          permissionContext,
+          folderRefs: new Map(),
+          fileFolderIds: new Map(),
+        };
         const queueMessage = await messageForViewer(span, cache, {
           type: "queue_update",
           counts: SyncQueueGetCounts(),

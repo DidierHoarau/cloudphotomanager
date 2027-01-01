@@ -1,6 +1,7 @@
 import { Span } from "@opentelemetry/sdk-trace";
 import axios from "axios";
 import { AccountDefinition } from "../../model/AccountDefinition";
+import { File } from "../../model/File";
 import { AccountDataUpdateTokens } from "../AccountData";
 import { OneDriveAccount } from "./OneDriveAccount";
 
@@ -8,6 +9,7 @@ jest.mock("axios", () => {
   const actual = jest.requireActual("axios");
   const axiosMock: any = Object.assign(jest.fn(), {
     isAxiosError: actual.isAxiosError,
+    get: jest.fn(),
     post: jest.fn(),
   });
   return { __esModule: true, default: axiosMock };
@@ -33,6 +35,7 @@ jest.mock("../../OTelContext", () => ({
 
 const mockSpan = { end: jest.fn() } as unknown as Span;
 const mockedAxiosPost = axios.post as unknown as jest.Mock;
+const mockedAxiosGet = axios.get as unknown as jest.Mock;
 const mockedPersist = AccountDataUpdateTokens as unknown as jest.Mock;
 
 function accountDefinition(refreshToken = "old-refresh-token"): AccountDefinition {
@@ -86,6 +89,7 @@ describe("OneDriveAccount token refresh", () => {
     const body = mockedAxiosPost.mock.calls[0][1] as URLSearchParams;
     expect(body.get("grant_type")).toBe("refresh_token");
     expect(body.get("refresh_token")).toBe("stored-token");
+    expect(mockedAxiosPost.mock.calls[0][2]).toEqual({ timeout: 30000 });
   });
 
   it("reuses the access token while it is valid", async () => {
@@ -154,5 +158,62 @@ describe("OneDriveAccount token refresh", () => {
       /missing refresh token/,
     );
     expect(mockedAxiosPost).not.toHaveBeenCalled();
+  });
+
+  it("bounds validate token-endpoint requests with a 30 s timeout", async () => {
+    const account = new OneDriveAccount(accountDefinition());
+    mockedAxiosPost.mockResolvedValue(tokenResponse());
+
+    await account.validate(mockSpan);
+
+    expect(mockedAxiosPost).toHaveBeenCalled();
+    expect(mockedAxiosPost.mock.calls[0][2]).toEqual({ timeout: 30000 });
+  });
+
+  it("updates file metadata with timeout and forwarded signal", async () => {
+    const account = new OneDriveAccount(accountDefinition());
+    const controller = new AbortController();
+    const file = new File("account-1", "folder-1", "photo.jpg");
+    file.idCloud = "item-123";
+    mockedAxiosPost.mockResolvedValue(tokenResponse());
+    mockedAxiosGet.mockResolvedValueOnce({
+      data: {
+        photo: { takenDateTime: "2024-01-02T03:04:05Z" },
+        image: { width: 100 },
+        lastModifiedDateTime: "2024-01-03T00:00:00Z",
+        file: { hashes: { sha256Hash: "hash-abc" } },
+      },
+    });
+
+    await account.updateFileMetadata(mockSpan, file, controller.signal);
+
+    expect(file.hash).toBe("hash-abc");
+    expect(file.metadata).toEqual({
+      photo: { takenDateTime: "2024-01-02T03:04:05Z" },
+      image: { width: 100 },
+    });
+    const [url, config] = mockedAxiosGet.mock.calls[0];
+    expect(url).toBe(
+      "https://graph.microsoft.com/v1.0/me/drive/items/item-123",
+    );
+    expect(config.headers.Authorization).toBe("Bearer new-access-token");
+    expect(config.timeout).toBe(30000);
+    expect(config.signal).toBe(controller.signal);
+    expect(mockSpan.end).toHaveBeenCalled();
+  });
+
+  it("ends the metadata span when the request fails", async () => {
+    const account = new OneDriveAccount(accountDefinition());
+    const file = new File("account-1", "folder-1", "photo.jpg");
+    file.idCloud = "item-123";
+    mockedAxiosPost.mockResolvedValue(tokenResponse());
+    mockedAxiosGet.mockRejectedValueOnce(
+      Object.assign(new Error("boom"), { response: { status: 400 } }),
+    );
+
+    await expect(account.updateFileMetadata(mockSpan, file)).rejects.toThrow(
+      "boom",
+    );
+    expect(mockSpan.end).toHaveBeenCalled();
   });
 });

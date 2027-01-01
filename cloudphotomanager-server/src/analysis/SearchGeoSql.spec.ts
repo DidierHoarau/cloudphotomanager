@@ -9,49 +9,22 @@ import {
 
 describe("SearchGeoSql", () => {
   describe("GEO_LAT_EXPR", () => {
-    it("should be a non-empty string", () => {
-      expect(GEO_LAT_EXPR).toBeTruthy();
-      expect(typeof GEO_LAT_EXPR).toBe("string");
-    });
-
-    it("should reference GPS latitude fields (DMS fallback)", () => {
-      expect(GEO_LAT_EXPR).toContain("GPSLatitude");
-      expect(GEO_LAT_EXPR).toContain("GPSLatitudeRef");
-    });
-
-    it("should prefer the new decimal field via COALESCE", () => {
-      expect(GEO_LAT_EXPR).toContain("GPSLatitudeDecimal");
-      expect(GEO_LAT_EXPR).toContain("COALESCE");
+    it("should reference the indexed geoLat column", () => {
+      expect(GEO_LAT_EXPR).toBe("geoLat");
     });
   });
 
   describe("GEO_LON_EXPR", () => {
-    it("should be a non-empty string", () => {
-      expect(GEO_LON_EXPR).toBeTruthy();
-      expect(typeof GEO_LON_EXPR).toBe("string");
-    });
-
-    it("should reference GPS longitude fields (DMS fallback)", () => {
-      expect(GEO_LON_EXPR).toContain("GPSLongitude");
-      expect(GEO_LON_EXPR).toContain("GPSLongitudeRef");
-    });
-
-    it("should prefer the new decimal field via COALESCE", () => {
-      expect(GEO_LON_EXPR).toContain("GPSLongitudeDecimal");
-      expect(GEO_LON_EXPR).toContain("COALESCE");
+    it("should reference the indexed geoLon column", () => {
+      expect(GEO_LON_EXPR).toBe("geoLon");
     });
   });
 
   describe("GEO_PRESENT_CONDITION", () => {
-    it("should require both latitude and longitude GPS data", () => {
-      expect(GEO_PRESENT_CONDITION).toContain("GPSLatitude");
-      expect(GEO_PRESENT_CONDITION).toContain("GPSLongitude");
-    });
-
-    it("should accept either decimal or DMS format (OR logic)", () => {
-      expect(GEO_PRESENT_CONDITION).toContain("GPSLatitudeDecimal");
-      expect(GEO_PRESENT_CONDITION).toContain("GPSLongitudeDecimal");
-      expect(GEO_PRESENT_CONDITION).toContain("OR");
+    it("should require both indexed columns to be non-null", () => {
+      expect(GEO_PRESENT_CONDITION).toContain("geoLat IS NOT NULL");
+      expect(GEO_PRESENT_CONDITION).toContain("geoLon IS NOT NULL");
+      expect(GEO_PRESENT_CONDITION).not.toContain("json_extract");
     });
   });
 
@@ -102,28 +75,28 @@ describe("SearchGeoSql", () => {
       expect(result.params).toBeInstanceOf(Array);
     });
 
-    it("should include the GPS presence check", () => {
+    it("should include the indexed presence check", () => {
       const result = buildGeoBoxConditionSql({
         minLat: 22,
         maxLat: 23,
         minLon: 114,
         maxLon: 115,
       });
-      expect(result.sql).toContain("GPSLatitude");
-      expect(result.sql).toContain("GPSLongitude");
+      expect(result.sql).toContain("geoLat IS NOT NULL");
+      expect(result.sql).toContain("geoLon IS NOT NULL");
+      expect(result.sql).not.toContain("json_extract");
     });
 
-    it("should use BETWEEN conditions for lat/lon", () => {
+    it("should use BETWEEN conditions for the indexed lat/lon columns", () => {
       const result = buildGeoBoxConditionSql({
         minLat: 22,
         maxLat: 23,
         minLon: 114,
         maxLon: 115,
       });
-      expect(result.sql).toContain("BETWEEN");
-      expect(result.sql).toContain("json_extract");
-      expect(result.sql).toContain("GPSLatitude");
-      expect(result.sql).toContain("GPSLongitude");
+      expect(result.sql).toContain("geoLat BETWEEN");
+      expect(result.sql).toContain("geoLon BETWEEN");
+      expect(result.sql).not.toContain("json_extract");
     });
 
     it("should include params for minLat, maxLat, minLon, maxLon in order", () => {

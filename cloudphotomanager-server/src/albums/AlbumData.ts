@@ -331,29 +331,66 @@ export async function AlbumDataItemsOrderedIds(
 ): Promise<string[]> {
   const span = OTelTracer().startSpan("AlbumData_itemsOrderedIds", context);
   try {
-    const filter = folderFilterSql(permittedFolderIds);
-    const filterParam = folderFilterParam(permittedFolderIds);
-    const params: any[] = [albumId, accountId];
-    if (filterParam !== null) {
-      params.push(filterParam);
-    }
-    const order =
-      orderMode === "manual"
-        ? "ORDER BY ai.position ASC, f.id ASC"
-        : "ORDER BY f.dateMedia DESC, f.id ASC";
-    const rows = await SqlDbUtilsQuerySQL(
+    const rows = await albumItemsOrderedRows(
       span,
-      "SELECT ai.fileId AS fileId FROM album_items ai JOIN files f ON f.id = ai.fileId " +
-        "WHERE ai.albumId = ? AND f.accountId = ? AND COALESCE(f.trashed, 0) = 0" +
-        filter +
-        " " +
-        order,
-      params,
+      albumId,
+      accountId,
+      orderMode,
+      permittedFolderIds,
     );
     return rows.map((row) => row.fileId);
   } finally {
     span.end();
   }
+}
+
+async function albumItemsOrderedRows(
+  span: Span,
+  albumId: string,
+  accountId: string,
+  orderMode: "capture" | "manual",
+  permittedFolderIds: string[] | null,
+): Promise<{ fileId: string; position: number }[]> {
+  const filter = folderFilterSql(permittedFolderIds);
+  const filterParam = folderFilterParam(permittedFolderIds);
+  const params: any[] = [albumId, accountId];
+  if (filterParam !== null) {
+    params.push(filterParam);
+  }
+  const order =
+    orderMode === "manual"
+      ? "ORDER BY ai.position ASC, f.id ASC"
+      : "ORDER BY f.dateMedia DESC, f.id ASC";
+  const rows = await SqlDbUtilsQuerySQL(
+    span,
+    "SELECT ai.fileId AS fileId, ai.position AS position FROM album_items ai JOIN files f ON f.id = ai.fileId " +
+      "WHERE ai.albumId = ? AND f.accountId = ? AND COALESCE(f.trashed, 0) = 0" +
+      filter +
+      " " +
+      order,
+    params,
+  );
+  return rows.map((row) => ({
+    fileId: row.fileId,
+    position: Number(row.position),
+  }));
+}
+
+// Renumbers the visible rows of an album in a single statement using the
+// final visible id array (positions become 1..N). Out-of-grant and trashed
+// rows are untouched.
+function albumItemsNormalizePositionsStatement(
+  span: Span,
+  albumId: string,
+  finalIds: string[],
+): void {
+  const idsJson = JSON.stringify(finalIds);
+  SqlDbUtilsExecSQL(
+    span,
+    "UPDATE album_items SET position = (SELECT CAST(je.key AS INTEGER) + 1 FROM json_each(?) je WHERE je.value = album_items.fileId) " +
+      "WHERE albumId = ? AND fileId IN (SELECT value FROM json_each(?))",
+    [idsJson, albumId, idsJson],
+  );
 }
 
 // Adds every file id atomically; ids already in the album are left untouched.
@@ -450,13 +487,14 @@ export async function AlbumDataItemsMove(
 ): Promise<boolean> {
   const span = OTelTracer().startSpan("AlbumData_itemsMove", context);
   try {
-    const ordered = await AlbumDataItemsOrderedIds(
+    const rows = await albumItemsOrderedRows(
       span,
       albumId,
       accountId,
       orderMode,
       permittedFolderIds,
     );
+    const ordered = rows.map((row) => row.fileId);
     const index = ordered.indexOf(fileId);
     if (index < 0) {
       return false;
@@ -466,14 +504,29 @@ export async function AlbumDataItemsMove(
       return false;
     }
     [ordered[index], ordered[target]] = [ordered[target], ordered[index]];
+    const denseManualPositions =
+      orderMode === "manual" &&
+      rows.every((row, i) => row.position === i + 1);
     const now = new Date().toISOString();
     const apply = SqlDbUtilsGetDatabase().transaction(() => {
-      for (let i = 0; i < ordered.length; i++) {
+      if (denseManualPositions) {
+        // Only the two swapped rows change position.
         SqlDbUtilsExecSQL(
           span,
-          "UPDATE album_items SET position = ? WHERE albumId = ? AND fileId = ?",
-          [i + 1, albumId, ordered[i]],
+          "UPDATE album_items SET position = CASE fileId WHEN ? THEN ? WHEN ? THEN ? END " +
+            "WHERE albumId = ? AND fileId IN (?, ?)",
+          [
+            ordered[index],
+            index + 1,
+            ordered[target],
+            target + 1,
+            albumId,
+            ordered[index],
+            ordered[target],
+          ],
         );
+      } else {
+        albumItemsNormalizePositionsStatement(span, albumId, ordered);
       }
       SqlDbUtilsExecSQL(
         span,
@@ -531,11 +584,11 @@ export async function AlbumDataSetOrderModeManual(
     );
     const now = new Date().toISOString();
     const apply = SqlDbUtilsGetDatabase().transaction(() => {
-      for (let i = 0; i < rows.length; i++) {
-        SqlDbUtilsExecSQL(
+      if (rows.length > 0) {
+        albumItemsNormalizePositionsStatement(
           span,
-          "UPDATE album_items SET position = ? WHERE albumId = ? AND fileId = ?",
-          [i + 1, albumId, rows[i].fileId],
+          albumId,
+          rows.map((row) => row.fileId),
         );
       }
       SqlDbUtilsExecSQL(

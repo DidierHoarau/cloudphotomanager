@@ -1,6 +1,9 @@
 import { Span } from "@opentelemetry/sdk-trace";
 import { AccountDefinition } from "../model/AccountDefinition";
-import { FolderDataRefreshCacheFolders } from "../folders/FolderData";
+import {
+  FolderDataCacheForgetAccount,
+  FolderDataRefreshCacheForAccount,
+} from "../folders/FolderData";
 import {
   SqlDbUtilsExecSQL,
   SqlDbUtilsGetDatabase,
@@ -64,7 +67,7 @@ export async function AccountDataAdd(
     ],
   );
   AccountFactoryInvalidate(accountDefinition.id);
-  FolderDataRefreshCacheFolders(span);
+  await FolderDataRefreshCacheForAccount(span, accountDefinition.id);
   span.end();
 }
 
@@ -85,7 +88,7 @@ export async function AccountDataUpdate(
     ],
   );
   AccountFactoryInvalidate(accountDefinition.id);
-  FolderDataRefreshCacheFolders(span);
+  await FolderDataRefreshCacheForAccount(span, accountDefinition.id);
   span.end();
 }
 
@@ -162,7 +165,7 @@ export async function AccountDataDelete(
     }
   } finally {
     AccountFactoryInvalidate(accountId);
-    FolderDataRefreshCacheFolders(span);
+    FolderDataCacheForgetAccount(accountId);
     span.end();
   }
 }

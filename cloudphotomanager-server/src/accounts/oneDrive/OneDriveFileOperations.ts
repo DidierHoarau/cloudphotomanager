@@ -8,6 +8,11 @@ import { Folder } from "../../model/Folder";
 import { OTelLogger, OTelTracer } from "../../OTelContext";
 import { OneDriveAccount } from "./OneDriveAccount";
 import { OneDriveInventoryGetFolderByPath } from "./OneDriveInventory";
+import {
+  abortError,
+  graphRequest,
+  waitForRetry,
+} from "./OneDriveGraph";
 
 const logger = OTelLogger().createModuleLogger("OneDriveFileOperations");
 
@@ -39,10 +44,6 @@ export class ThumbnailNotAvailableError extends Error {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function isNotFoundError(error: unknown): boolean {
   return axios.isAxiosError(error) && error.response?.status === 404;
 }
@@ -59,12 +60,19 @@ async function retryWithBackoff<T>(
   fn: () => Promise<T>,
   label: string,
   retryableStatusCodes: number[] = RETRYABLE_STATUS_CODES,
+  signal?: AbortSignal,
 ): Promise<T> {
   let attempt = 1;
   for (;;) {
+    if (signal?.aborted) {
+      throw abortError(signal);
+    }
     try {
       return await fn();
     } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
       const status = axios.isAxiosError(error)
         ? error.response?.status
         : undefined;
@@ -80,7 +88,7 @@ async function retryWithBackoff<T>(
         `${label} failed with HTTP ${status} (attempt ${attempt}/${DOWNLOAD_MAX_ATTEMPTS}), retrying in ${delayMs}ms`,
       );
       attempt += 1;
-      await sleep(delayMs);
+      await waitForRetry(delayMs, signal);
     }
   }
 }
@@ -138,12 +146,18 @@ async function requestStreamAndPipeToFile(
   url: string,
   headers: Record<string, string> | undefined,
   filePath: string,
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) {
+    throw abortError(signal);
+  }
   const abortController = new AbortController();
   const abortTimeout = setTimeout(
     () => abortController.abort(),
     DOWNLOAD_STREAM_TIMEOUT_MS,
   );
+  const onExternalAbort = () => abortController.abort();
+  signal?.addEventListener("abort", onExternalAbort, { once: true });
   try {
     const response: AxiosResponse = await axios({
       url,
@@ -156,6 +170,7 @@ async function requestStreamAndPipeToFile(
     await pipeResponseToFileAndVerify(response, filePath);
   } finally {
     clearTimeout(abortTimeout);
+    signal?.removeEventListener("abort", onExternalAbort);
   }
 }
 
@@ -165,6 +180,7 @@ export async function OneDriveFileOperationsDownloadFile(
   file: File,
   folder: string,
   filename: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const span = OTelTracer().startSpan(
     "OneDriveFileOperations_downloadFile",
@@ -178,8 +194,11 @@ export async function OneDriveFileOperationsDownloadFile(
           `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}/content`,
           { Authorization: `Bearer ${await oneDriveAccount.getToken(context)}` },
           filePath,
+          signal,
         ),
       `Download of ${filePath}`,
+      RETRYABLE_STATUS_CODES,
+      signal,
     ).catch((error) => {
       if (isNotFoundError(error)) {
         throw new ItemNotFoundError(file.idCloud);
@@ -197,6 +216,7 @@ export async function OneDriveFileOperationsDownloadThumbnail(
   file: File,
   folder: string,
   filename: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const span = OTelTracer().startSpan(
     "OneDriveFileOperations_downloadFile",
@@ -207,20 +227,20 @@ export async function OneDriveFileOperationsDownloadThumbnail(
     let thumbnailUrl: string | undefined;
     let metadataFailed = false;
     try {
-      const response1 = await retryWithBackoff(
-        async () =>
-          axios({
-            url: `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}/thumbnails`,
-            method: "GET",
-            headers: {
-              Authorization: `Bearer ${await oneDriveAccount.getToken(context)}`,
-            },
-          }),
-        `Thumbnail metadata fetch for item ${file.idCloud}`,
-        THUMBNAIL_RETRYABLE_STATUS_CODES,
-      );
+      const response1 = await graphRequest({
+        method: "GET",
+        url: `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}/thumbnails`,
+        token: await oneDriveAccount.getToken(context),
+        signal,
+        maxAttempts: DOWNLOAD_MAX_ATTEMPTS,
+        retryableStatuses: THUMBNAIL_RETRYABLE_STATUS_CODES,
+        retryBaseDelayMs: DOWNLOAD_RETRY_BASE_DELAY_MS,
+      });
       thumbnailUrl = response1.data?.value?.[0]?.large?.url;
     } catch (metadataError) {
+      if (signal?.aborted) {
+        throw metadataError;
+      }
       if (isNotFoundError(metadataError)) {
         throw new ItemNotFoundError(file.idCloud);
       }
@@ -245,9 +265,13 @@ export async function OneDriveFileOperationsDownloadThumbnail(
           thumbnailUrl,
           { Accept: "*/*" },
           filePath,
+          signal,
         );
         return;
       } catch (cdnError) {
+        if (signal?.aborted) {
+          throw cdnError;
+        }
         logger.warn(
           `Thumbnail CDN download failed for item ${file.idCloud}, falling back to the Graph API: ${cdnError}`,
         );
@@ -259,9 +283,11 @@ export async function OneDriveFileOperationsDownloadThumbnail(
           `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}/thumbnails/0/large/content`,
           { Authorization: `Bearer ${await oneDriveAccount.getToken(context)}` },
           filePath,
+          signal,
         ),
       `Graph thumbnail content download for item ${file.idCloud}`,
       THUMBNAIL_RETRYABLE_STATUS_CODES,
+      signal,
     ).catch((error) => {
       if (isNotFoundError(error)) {
         throw new ItemNotFoundError(file.idCloud);
@@ -284,26 +310,26 @@ export async function OneDriveFileOperationsMoveFile(
   oneDriveAccount: OneDriveAccount,
   file: File,
   folderpathDestination: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const parentFolder = await OneDriveFileOperationsEnsureFolder(
     context,
     oneDriveAccount,
     folderpathDestination,
+    signal,
   );
-  await axios.patch(
-    `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}`,
-    {
+  await graphRequest({
+    method: "PATCH",
+    url: `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}`,
+    data: {
       parentReference: {
         id: parentFolder.idCloud,
       },
       name: file.filename,
     },
-    {
-      headers: {
-        Authorization: `Bearer ${await oneDriveAccount.getToken(context)}`,
-      },
-    },
-  );
+    token: await oneDriveAccount.getToken(context),
+    signal,
+  });
 }
 
 export async function OneDriveFileOperationsRenameFile(
@@ -311,48 +337,45 @@ export async function OneDriveFileOperationsRenameFile(
   oneDriveAccount: OneDriveAccount,
   file: File,
   filename: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await axios.patch(
-    `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}`,
-    {
+  await graphRequest({
+    method: "PATCH",
+    url: `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}`,
+    data: {
       name: filename,
     },
-    {
-      headers: {
-        Authorization: `Bearer ${await oneDriveAccount.getToken(context)}`,
-      },
-    },
-  );
+    token: await oneDriveAccount.getToken(context),
+    signal,
+  });
 }
 
 export async function OneDriveFileOperationsDeleteFile(
   context: Span,
   oneDriveAccount: OneDriveAccount,
   file: File,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await axios.delete(
-    `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}`,
-    {
-      headers: {
-        Authorization: `Bearer ${await oneDriveAccount.getToken(context)}`,
-      },
-    },
-  );
+  await graphRequest({
+    method: "DELETE",
+    url: `https://graph.microsoft.com/v1.0/me/drive/items/${file.idCloud}`,
+    token: await oneDriveAccount.getToken(context),
+    signal,
+  });
 }
 
 export async function OneDriveFileOperationsDeleteFolder(
   context: Span,
   oneDriveAccount: OneDriveAccount,
   folder: Folder,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await axios.delete(
-    `https://graph.microsoft.com/v1.0/me/drive/items/${folder.idCloud}`,
-    {
-      headers: {
-        Authorization: `Bearer ${await oneDriveAccount.getToken(context)}`,
-      },
-    },
-  );
+  await graphRequest({
+    method: "DELETE",
+    url: `https://graph.microsoft.com/v1.0/me/drive/items/${folder.idCloud}`,
+    token: await oneDriveAccount.getToken(context),
+    signal,
+  });
 }
 
 export async function OneDriveFileOperationsRenameFolder(
@@ -360,18 +383,17 @@ export async function OneDriveFileOperationsRenameFolder(
   oneDriveAccount: OneDriveAccount,
   folder: Folder,
   newName: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await axios.patch(
-    `https://graph.microsoft.com/v1.0/me/drive/items/${folder.idCloud}`,
-    {
+  await graphRequest({
+    method: "PATCH",
+    url: `https://graph.microsoft.com/v1.0/me/drive/items/${folder.idCloud}`,
+    data: {
       name: newName,
     },
-    {
-      headers: {
-        Authorization: `Bearer ${await oneDriveAccount.getToken(context)}`,
-      },
-    },
-  );
+    token: await oneDriveAccount.getToken(context),
+    signal,
+  });
 }
 
 export async function OneDriveFileOperationsCreateFolder(
@@ -379,6 +401,7 @@ export async function OneDriveFileOperationsCreateFolder(
   oneDriveAccount: OneDriveAccount,
   parentFolder: Folder,
   foldername: string,
+  signal?: AbortSignal,
 ): Promise<Folder> {
   const span = OTelTracer().startSpan(
     "OneDriveFileOperationsCreateFolder",
@@ -392,15 +415,14 @@ export async function OneDriveFileOperationsCreateFolder(
     `Creating folder: ${foldername} in ${parentFolder.folderpath} / ${absoluteFolderPath}`,
   );
   const folderRaw = (
-    await axios.post(
-      `https://graph.microsoft.com/v1.0/me/drive/items/${parentFolder.idCloud}/children`,
-      { name: foldername, folder: {} },
-      {
-        headers: {
-          Authorization: `Bearer ${await oneDriveAccount.getToken(span)}`,
-        },
-      },
-    )
+    await graphRequest({
+      method: "POST",
+      url: `https://graph.microsoft.com/v1.0/me/drive/items/${parentFolder.idCloud}/children`,
+      data: { name: foldername, folder: {} },
+      token: await oneDriveAccount.getToken(span),
+      signal,
+      maxAttempts: 1,
+    })
   ).data;
   const folder = new Folder(
     oneDriveAccount.getAccountDefinition().id,
@@ -415,12 +437,14 @@ export async function OneDriveFileOperationsEnsureFolder(
   context: Span,
   oneDriveAccount: OneDriveAccount,
   folderpath: string,
+  signal?: AbortSignal,
 ): Promise<Folder> {
   let subfolderPath = "";
   let parentFolder = await OneDriveInventoryGetFolderByPath(
     context,
     oneDriveAccount,
     subfolderPath,
+    signal,
   );
   for (const subFolderName of folderpath.split("/")) {
     if (subFolderName) {
@@ -430,6 +454,7 @@ export async function OneDriveFileOperationsEnsureFolder(
         context,
         oneDriveAccount,
         subfolderPath,
+        signal,
       );
       if (!subFolder) {
         subFolder = await OneDriveFileOperationsCreateFolder(
@@ -437,6 +462,7 @@ export async function OneDriveFileOperationsEnsureFolder(
           oneDriveAccount,
           parentFolder,
           subFolderName,
+          signal,
         );
       }
       parentFolder = subFolder;

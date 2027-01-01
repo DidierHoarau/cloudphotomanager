@@ -130,18 +130,13 @@ describe("SearchRoutes permissions", () => {
       .sort();
   }
 
-  it("rejects unauthenticated search, duplicates and geoGrid requests", async () => {
+  it("rejects unauthenticated search and geoGrid requests", async () => {
     const searchRes = await ctx.fastify.inject({
       method: "POST",
       url: `/api/accounts/${accountA.id}/files/search`,
       payload: { filters: {} },
     });
     expect(searchRes.statusCode).toBe(403);
-    const duplicates = await ctx.fastify.inject({
-      method: "GET",
-      url: `/api/accounts/${accountA.id}/files/search/duplicates`,
-    });
-    expect(duplicates.statusCode).toBe(403);
     const geoGrid = await ctx.fastify.inject({
       method: "POST",
       url: `/api/accounts/${accountA.id}/files/search/geoGrid`,
@@ -237,44 +232,6 @@ describe("SearchRoutes permissions", () => {
 
     const userPGeo = await search(tokenUserP, { geoBox });
     expect(fileIds(userPGeo)).toEqual([fp1.id]);
-  });
-
-  it("scopes duplicate groups to permitted folders", async () => {
-    const admin = await ctx.fastify.inject({
-      method: "GET",
-      url: `/api/accounts/${accountA.id}/files/search/duplicates`,
-      headers: routeSpecAuthHeaders(tokenAdmin),
-    });
-    expect(admin.statusCode).toBe(200);
-    const adminGroups = admin.json().duplicates;
-    expect(adminGroups.map((g: any) => g.hash).sort()).toEqual([
-      "dup-cross",
-      "dup-in-p",
-    ]);
-    const inP = adminGroups.find((g: any) => g.hash === "dup-in-p");
-    expect(inP.files.map((f: any) => f.id).sort()).toEqual(
-      [fp1.id, fp2.id].sort(),
-    );
-
-    // fp3 + fq1 share a hash but only fp3 is inside the grant: with one
-    // member visible the group is no longer a duplicate for this user.
-    const userP = await ctx.fastify.inject({
-      method: "GET",
-      url: `/api/accounts/${accountA.id}/files/search/duplicates`,
-      headers: routeSpecAuthHeaders(tokenUserP),
-    });
-    expect(userP.statusCode).toBe(200);
-    expect(userP.json().duplicates.map((g: any) => g.hash)).toEqual([
-      "dup-in-p",
-    ]);
-
-    const userNon = await ctx.fastify.inject({
-      method: "GET",
-      url: `/api/accounts/${accountA.id}/files/search/duplicates`,
-      headers: routeSpecAuthHeaders(tokenUserNon),
-    });
-    expect(userNon.statusCode).toBe(200);
-    expect(userNon.json().duplicates).toEqual([]);
   });
 
   it("validates the geoGrid bbox and scopes the aggregation", async () => {

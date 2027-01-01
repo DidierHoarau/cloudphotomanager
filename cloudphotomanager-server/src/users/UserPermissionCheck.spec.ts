@@ -5,11 +5,22 @@ import { Span } from "@opentelemetry/sdk-trace";
 import { StandardLogger, StandardTracer } from "@devopsplaybook.io/otel-utils";
 import {
   SqlDbUtilsInit,
+  SqlDbUtilsQuerySQL,
   SqlDbUtilsSetOTel,
 } from "@devopsplaybook.io/common-utils";
 import { OTelSetTracer, OTelTracer } from "../OTelContext";
 import { Folder } from "../model/Folder";
 import { UserPermission } from "../model/UserPermission";
+
+jest.mock("@devopsplaybook.io/common-utils", () => {
+  const actual = jest.requireActual("@devopsplaybook.io/common-utils");
+  return {
+    ...actual,
+    SqlDbUtilsQuerySQL: jest.fn(actual.SqlDbUtilsQuerySQL),
+  };
+});
+
+const queryMock = SqlDbUtilsQuerySQL as unknown as jest.Mock;
 
 describe("UserPermissionCheck", () => {
   let span: Span;
@@ -101,6 +112,13 @@ describe("UserPermissionCheck", () => {
     await setUserFolders("user-nogrants", []);
     await setUserFolders("user-missing-folder", [
       { folderId: "does-not-exist", scope: "ro" },
+    ]);
+    await setUserFolders("user-five-grants", [
+      { folderId: folders.rootA.id, scope: "ro_recursive" },
+      { folderId: folders.year2023.id, scope: "ro" },
+      { folderId: "does-not-exist", scope: "ro" },
+      { folderId: folders.year2024.id, scope: "ro" },
+      { folderId: folders.year2023x.id, scope: "ro_recursive" },
     ]);
   });
 
@@ -353,5 +371,35 @@ describe("UserPermissionCheck", () => {
         "user-admin",
       );
     expect(adminFiltered).toHaveLength(4);
+  });
+
+  it("loads five grants with a single batched folders query and preserves order", async () => {
+    queryMock.mockClear();
+
+    const context = await userPermissionCheck.UserPermissionContextGet(
+      span,
+      "user-five-grants",
+    );
+
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(queryMock.mock.calls[0][1]).toContain("users_permissions");
+    expect(queryMock.mock.calls[1][1]).toContain("FROM folders WHERE id IN");
+    expect(queryMock.mock.calls[1][2]).toEqual([
+      JSON.stringify([
+        folders.rootA.id,
+        folders.year2023.id,
+        "does-not-exist",
+        folders.year2024.id,
+        folders.year2023x.id,
+      ]),
+    ]);
+    expect(
+      context.grants.map((grant: any) => [grant.folderId, grant.scope]),
+    ).toEqual([
+      [folders.rootA.id, "ro_recursive"],
+      [folders.year2023.id, "ro"],
+      [folders.year2024.id, "ro"],
+      [folders.year2023x.id, "ro_recursive"],
+    ]);
   });
 });

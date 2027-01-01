@@ -3,7 +3,6 @@ import { Span } from "@opentelemetry/sdk-trace";
 import {
   SearchDataAggregateByGeoGrid,
   SearchDataCountFiles,
-  SearchDataListAccountDuplicates,
   SearchDataListAccountLabels,
   SearchDataListAccountPlaces,
   SearchDataListFiles,
@@ -43,30 +42,6 @@ export class SearchRoutes {
   //
   public async getRoutes(fastify: FastifyInstance): Promise<void> {
     //
-
-    fastify.get<{
-      Params: {
-        accountId: string;
-      };
-    }>("/duplicates", async (req, res) => {
-      const userSession = await AuthGetUserSession(req);
-      if (!userSession.isAuthenticated) {
-        return res.status(403).send({ error: "Access Denied" });
-      }
-      const duplicates = await SearchDataListAccountDuplicates(
-        OTelRequestSpan(req),
-        req.params.accountId,
-        await permittedFolderIdsGet(
-          OTelRequestSpan(req),
-          userSession.userId,
-          req.params.accountId,
-        ),
-      );
-      for (const duplicate of duplicates) {
-        MediaUrlsAttachForUser(duplicate.files, userSession);
-      }
-      return res.send({ duplicates });
-    });
 
     fastify.get<{
       Params: {

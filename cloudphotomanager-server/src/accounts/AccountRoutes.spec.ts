@@ -8,7 +8,13 @@ import {
   routeSpecTokenFor,
   RouteSpecContext,
 } from "../specTestUtils/RouteSpecHarness";
+import { SqlDbUtilsExecSQL } from "@devopsplaybook.io/common-utils";
 import { User } from "../model/User";
+import { LocalAccount } from "./localDrive/LocalDriveAccount";
+
+jest.mock("../sync/Scheduler", () => ({
+  SchedulerStartAccountSync: jest.fn().mockResolvedValue(undefined),
+}));
 
 describe("AccountRoutes", () => {
   let ctx: RouteSpecContext;
@@ -234,6 +240,121 @@ describe("AccountRoutes", () => {
       expect(updated.statusCode).toBe(400);
       expect(updated.json().error).toContain("Name");
     }
+  });
+
+  it("caches account capabilities across reads and degrades unknown types", async () => {
+    const created = await ctx.fastify.inject({
+      method: "POST",
+      url: "/api/accounts",
+      headers: routeSpecAuthHeaders(adminToken),
+      payload: {
+        name: "capabilities-cached",
+        rootpath: ctx.rootPath,
+        info: { type: "localDrive" },
+        infoPrivate: {},
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const accountId = created.json().id;
+    const expectedCapabilities = {
+      downloadFileOriginal: true,
+      downloadPhotoThumbnail: false,
+      downloadPhotoPreview: false,
+      downloadVideoThumbnail: false,
+      downloadVideoPreview: false,
+    };
+
+    const capabilitiesSpy = jest.spyOn(
+      LocalAccount.prototype,
+      "getCapabilities",
+    );
+    try {
+      capabilitiesSpy.mockClear();
+      const detailOne = await ctx.fastify.inject({
+        method: "GET",
+        url: `/api/accounts/${accountId}`,
+        headers: routeSpecAuthHeaders(adminToken),
+      });
+      const detailTwo = await ctx.fastify.inject({
+        method: "GET",
+        url: `/api/accounts/${accountId}`,
+        headers: routeSpecAuthHeaders(adminToken),
+      });
+      const listOne = await ctx.fastify.inject({
+        method: "GET",
+        url: "/api/accounts",
+        headers: routeSpecAuthHeaders(adminToken),
+      });
+      const listTwo = await ctx.fastify.inject({
+        method: "GET",
+        url: "/api/accounts",
+        headers: routeSpecAuthHeaders(adminToken),
+      });
+      for (const response of [detailOne, detailTwo, listOne, listTwo]) {
+        expect(response.statusCode).toBe(200);
+      }
+      expect(detailOne.json().capabilities).toEqual(expectedCapabilities);
+      expect(detailTwo.json().capabilities).toEqual(expectedCapabilities);
+      const listRowOne = listOne
+        .json()
+        .accounts.find((account: any) => account.id === accountId);
+      const listRowTwo = listTwo
+        .json()
+        .accounts.find((account: any) => account.id === accountId);
+      expect(listRowOne.capabilities).toEqual(expectedCapabilities);
+      expect(listRowTwo.capabilities).toEqual(expectedCapabilities);
+
+      const buildsForAccount = capabilitiesSpy.mock.instances.filter(
+        (instance: any) =>
+          instance?.getAccountDefinition?.().id === accountId,
+      ).length;
+      expect(buildsForAccount).toBe(1);
+    } finally {
+      capabilitiesSpy.mockRestore();
+    }
+
+    const unknownId = "account-unknown-type";
+    SqlDbUtilsExecSQL(
+      ctx.span,
+      "INSERT INTO accounts (id, name, rootpath, info, infoPrivate) VALUES (?, ?, ?, ?, ?)",
+      [
+        unknownId,
+        "unknown-type",
+        ctx.rootPath,
+        JSON.stringify({ type: "not-a-provider" }),
+        "{}",
+      ],
+    );
+    const unknownDetail = await ctx.fastify.inject({
+      method: "GET",
+      url: `/api/accounts/${unknownId}`,
+      headers: routeSpecAuthHeaders(adminToken),
+    });
+    expect(unknownDetail.statusCode).toBe(200);
+    expect(unknownDetail.json().capabilities).toEqual({
+      downloadFileOriginal: false,
+      downloadPhotoThumbnail: false,
+      downloadPhotoPreview: false,
+      downloadVideoThumbnail: false,
+      downloadVideoPreview: false,
+    });
+    const unknownList = await ctx.fastify.inject({
+      method: "GET",
+      url: "/api/accounts",
+      headers: routeSpecAuthHeaders(adminToken),
+    });
+    expect(unknownList.statusCode).toBe(200);
+    expect(
+      unknownList
+        .json()
+        .accounts.find((account: any) => account.id === unknownId).capabilities,
+    ).toEqual({
+      downloadFileOriginal: false,
+      downloadPhotoThumbnail: false,
+      downloadPhotoPreview: false,
+      downloadVideoThumbnail: false,
+      downloadVideoPreview: false,
+    });
   });
 
   it("returns a minimal DTO to non-admins and the full definition to admins", async () => {

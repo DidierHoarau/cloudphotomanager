@@ -1269,6 +1269,8 @@ function slimLegacyData(
 async function fileDeleteOperation(
   account: Account,
   data: any,
+  _priority?: SyncQueueItemPriority,
+  signal?: AbortSignal,
 ): Promise<void> {
   const spanSubProcess = OTelTracer().startSpan("fileDeleteOperation");
   try {
@@ -1281,7 +1283,7 @@ async function fileDeleteOperation(
       spanSubProcess,
     );
     const folderId = file.folderId;
-    await account.deleteFile(spanSubProcess, file);
+    await account.deleteFile(spanSubProcess, file, signal);
     const folder = await FolderDataGet(spanSubProcess, folderId);
     if (folder) {
       SyncQueueQueueItem(
@@ -1300,6 +1302,8 @@ async function fileDeleteOperation(
 export async function folderMoveOperation(
   account: Account,
   data: any,
+  _priority?: SyncQueueItemPriority,
+  signal?: AbortSignal,
 ): Promise<void> {
   const spanSubProcess = OTelTracer().startSpan("folderMoveOperation");
   try {
@@ -1319,13 +1323,14 @@ export async function folderMoveOperation(
       account,
       file,
       data.folderpath,
+      signal,
     );
     if (preConflict) {
       throw preConflict;
     }
 
     try {
-      await account.moveFile(spanSubProcess, file, data.folderpath);
+      await account.moveFile(spanSubProcess, file, data.folderpath, signal);
     } catch (moveErr) {
       // Local pre-check may miss conflicts when the target folder or its
       // file listing is stale. Re-run the full detection (which also refreshes
@@ -1337,6 +1342,7 @@ export async function folderMoveOperation(
         account,
         file,
         data.folderpath,
+        signal,
       );
       if (postConflict) {
         throw postConflict;
@@ -1356,6 +1362,7 @@ export async function folderMoveOperation(
       const targetFolderCloud = await account.getFolderByPath(
         spanSubProcess,
         data.folderpath,
+        signal,
       );
       if (targetFolderCloud) {
         // New folder — persist it so SyncInventorySyncFolder can run on it
@@ -1423,6 +1430,8 @@ export async function folderMoveOperation(
 export async function fileRenameOperation(
   account: Account,
   data: any,
+  _priority?: SyncQueueItemPriority,
+  signal?: AbortSignal,
 ): Promise<void> {
   const spanSubProcess = OTelTracer().startSpan("fileRenameOperation");
   try {
@@ -1434,7 +1443,7 @@ export async function fileRenameOperation(
       `Rename file: ${account.getAccountDefinition().id}: ${file.id} ${file.filename} to ${data.filename}`,
       spanSubProcess,
     );
-    await account.renameFile(spanSubProcess, file, data.filename);
+    await account.renameFile(spanSubProcess, file, data.filename, signal);
     const newFileId = await FileDataReKey(
       spanSubProcess,
       file.id,
@@ -1465,6 +1474,8 @@ export async function fileRenameOperation(
 async function fileCacheRebuildOperation(
   account: Account,
   data: any,
+  _priority?: SyncQueueItemPriority,
+  _signal?: AbortSignal,
 ): Promise<void> {
   const spanSubProcess = OTelTracer().startSpan("fileCacheRebuildOperation");
   try {
@@ -1483,7 +1494,7 @@ async function fileCacheRebuildOperation(
     // A manual rebuild is an explicit user action: reset the failure count
     // so the file is not blocked by the poison-file retry cap.
     await FileDataRecordSyncSuccess(spanSubProcess, file.id);
-    SyncFileCacheCheckFile(spanSubProcess, account, file);
+    await SyncFileCacheCheckFile(spanSubProcess, account, file);
   } finally {
     spanSubProcess.end();
   }

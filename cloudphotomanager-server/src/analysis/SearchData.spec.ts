@@ -6,6 +6,7 @@ import { StandardLogger, StandardTracer } from "@devopsplaybook.io/otel-utils";
 import {
   SqlDbUtilsExecSQL,
   SqlDbUtilsInit,
+  SqlDbUtilsQuerySQL,
   SqlDbUtilsSetOTel,
 } from "@devopsplaybook.io/common-utils";
 import { OTelSetTracer, OTelTracer } from "../OTelContext";
@@ -17,14 +18,11 @@ import {
   FileDataUpdatePlace,
 } from "../files/FileData";
 import {
-  DUPLICATES_MAX_GROUPS,
-  DUPLICATES_MAX_ROWS,
   SEARCH_LABELS_MAX,
   SEARCH_MAX_RESULTS,
   SEARCH_PLACES_MAX,
   SearchDataAggregateByGeoGrid,
   SearchDataCountFiles,
-  SearchDataListAccountDuplicates,
   SearchDataListAccountLabels,
   SearchDataListAccountPlaces,
   SearchDataListFiles,
@@ -176,129 +174,7 @@ describe("SearchData limits", () => {
     expect(none).toHaveLength(0);
   });
 
-  it("caps duplicate groups while keeping rows complete per group", async () => {
-    const accountId = "account-duplicates-groups";
-    const dateMedia = "2024-03-01T10:00:00.000Z";
-    const rows: FileRow[] = [];
-    const groupCount = DUPLICATES_MAX_GROUPS + 20;
-    for (let group = 0; group < groupCount; group++) {
-      const hash = `group-hash-${String(group).padStart(4, "0")}`;
-      for (let member = 0; member < 2; member++) {
-        rows.push({
-          id: `grp-${group}-${member}`,
-          folderId: "folder-dups",
-          hash,
-          dateMedia,
-        });
-      }
-    }
-    // A unique-hash file must never show up as a duplicate.
-    rows.push({
-      id: "grp-unique",
-      folderId: "folder-dups",
-      hash: "unique-hash",
-      dateMedia,
-    });
-    insertFiles(accountId, rows);
-
-    const duplicates = await SearchDataListAccountDuplicates(
-      span,
-      accountId,
-      null,
-    );
-    expect(duplicates).toHaveLength(DUPLICATES_MAX_GROUPS);
-    const totalFiles = duplicates.reduce(
-      (sum, duplicate) => sum + duplicate.files.length,
-      0,
-    );
-    expect(totalFiles).toBe(DUPLICATES_MAX_GROUPS * 2);
-    // Deterministic ordering by hash.
-    expect(duplicates[0].hash).toBe("group-hash-0000");
-    expect(duplicates[duplicates.length - 1].hash).toBe(
-      `group-hash-${String(DUPLICATES_MAX_GROUPS - 1).padStart(4, "0")}`,
-    );
-    expect(
-      duplicates.some((duplicate) => duplicate.hash === "unique-hash"),
-    ).toBe(false);
-  });
-
-  it("caps duplicate rows across groups", async () => {
-    const accountId = "account-duplicates-rows";
-    const dateMedia = "2024-03-01T10:00:00.000Z";
-    const rows: FileRow[] = [];
-    const membersPerGroup = 21;
-    // 500 groups x 21 = 10500 rows > DUPLICATES_MAX_ROWS (10000), while the
-    // group count itself stays under the group cap.
-    const groupCount = DUPLICATES_MAX_GROUPS;
-    for (let group = 0; group < groupCount; group++) {
-      const hash = `rows-hash-${String(group).padStart(4, "0")}`;
-      for (let member = 0; member < membersPerGroup; member++) {
-        rows.push({
-          id: `dup-${String(group).padStart(4, "0")}-${String(member).padStart(2, "0")}`,
-          folderId: "folder-dups-rows",
-          hash,
-          dateMedia,
-        });
-      }
-    }
-    insertFiles(accountId, rows);
-
-    const duplicates = await SearchDataListAccountDuplicates(
-      span,
-      accountId,
-      null,
-    );
-    const totalFiles = duplicates.reduce(
-      (sum, duplicate) => sum + duplicate.files.length,
-      0,
-    );
-    expect(duplicates.length).toBeLessThanOrEqual(DUPLICATES_MAX_GROUPS);
-    expect(totalFiles).toBeLessThanOrEqual(DUPLICATES_MAX_ROWS);
-    // The row cap is what kicks in here (groups fit under the group cap).
-    expect(totalFiles).toBe(DUPLICATES_MAX_ROWS);
-  }, 60000);
-
-  it("restricts duplicates to the permitted folders", async () => {
-    const accountId = "account-duplicates-filter";
-    const dateMedia = "2024-03-01T10:00:00.000Z";
-    insertFiles(accountId, [
-      // Pair fully inside the permitted folder.
-      { id: "df-a1", folderId: "folder-p", hash: "hash-a", dateMedia },
-      { id: "df-a2", folderId: "folder-p", hash: "hash-a", dateMedia },
-      // Pair split across permitted and non-permitted folders: only one
-      // visible member, so it is not a duplicate for this user.
-      { id: "df-b1", folderId: "folder-p", hash: "hash-b", dateMedia },
-      { id: "df-b2", folderId: "folder-q", hash: "hash-b", dateMedia },
-      // Pair fully outside the permitted folder.
-      { id: "df-c1", folderId: "folder-q", hash: "hash-c", dateMedia },
-      { id: "df-c2", folderId: "folder-q", hash: "hash-c", dateMedia },
-    ]);
-
-    const filtered = await SearchDataListAccountDuplicates(span, accountId, [
-      "folder-p",
-    ]);
-    expect(filtered.map((duplicate) => duplicate.hash)).toEqual(["hash-a"]);
-    expect(filtered[0].files.map((file) => file.id).sort()).toEqual([
-      "df-a1",
-      "df-a2",
-    ]);
-
-    const unfiltered = await SearchDataListAccountDuplicates(
-      span,
-      accountId,
-      null,
-    );
-    expect(unfiltered.map((duplicate) => duplicate.hash).sort()).toEqual([
-      "hash-a",
-      "hash-b",
-      "hash-c",
-    ]);
-
-    const none = await SearchDataListAccountDuplicates(span, accountId, []);
-    expect(none).toEqual([]);
-  });
-
-  it("excludes trashed files and supports favoriteOnly across search, duplicates and the geo grid", async () => {
+  it("excludes trashed files and supports favoriteOnly across search and the geo grid", async () => {
     const accountId = "account-curation-filter";
     const dateMedia = "2024-04-01T10:00:00.000Z";
     insertFiles(accountId, [
@@ -358,15 +234,6 @@ describe("SearchData limits", () => {
       favoriteOnly: true,
     });
     expect(favorites.map((file) => file.id)).toEqual(["cur-fav"]);
-
-    const duplicates = await SearchDataListAccountDuplicates(
-      span,
-      accountId,
-      null,
-    );
-    expect(duplicates.map((duplicate) => duplicate.hash)).toEqual([
-      "hash-keep",
-    ]);
 
     const grid = await SearchDataAggregateByGeoGrid(span, accountId, {
       bbox: { minLat: 0, maxLat: 10, minLon: 0, maxLon: 10 },
@@ -1037,41 +904,14 @@ describe("SearchData limits", () => {
     expect(await ids("Rennes")).toEqual([]);
   }, 30000);
 
-  it("resolves every duplicate file folder through a single folder map", async () => {
-    const accountId = "account-search-dups-map";
-    const dateMedia = "2024-08-03T10:00:00.000Z";
-    insertFolders(accountId, [
-      { id: "map-folder-p", folderpath: "/map-p" },
-      { id: "map-folder-q", folderpath: "/map-q" },
-    ]);
-    insertFiles(accountId, [
-      { id: "map-1", folderId: "map-folder-p", hash: "hash-map", dateMedia },
-      { id: "map-2", folderId: "map-folder-q", hash: "hash-map", dateMedia },
-      // Folder id with no folder row: the previous _.find returned undefined.
-      { id: "map-3", folderId: "map-folder-missing", hash: "hash-map", dateMedia },
-    ]);
 
-    const duplicates = await SearchDataListAccountDuplicates(
+  it("uses the geo index for bounding-box predicates", async () => {
+    const planRows = await SqlDbUtilsQuerySQL(
       span,
-      accountId,
-      null,
+      "EXPLAIN QUERY PLAN SELECT id FROM files WHERE accountId = ? AND geoLat BETWEEN ? AND ? AND geoLon BETWEEN ? AND ?",
+      ["account-geo-plan", 0, 10, 0, 10],
     );
-    expect(duplicates).toHaveLength(1);
-    const group = duplicates[0];
-    expect(group.files.map((file) => file.id).sort()).toEqual([
-      "map-1",
-      "map-2",
-      "map-3",
-    ]);
-    expect(group.folders).toHaveLength(group.files.length);
-    group.files.forEach((file, index) => {
-      const folder = group.folders[index];
-      if (file.folderId === "map-folder-missing") {
-        expect(folder).toBeUndefined();
-      } else {
-        expect(folder.id).toBe(file.folderId);
-        expect(folder.accountId).toBe(accountId);
-      }
-    });
+    const detail = planRows.map((row: any) => row.detail).join(" | ");
+    expect(detail).toContain("files_accountId_geo");
   });
 });

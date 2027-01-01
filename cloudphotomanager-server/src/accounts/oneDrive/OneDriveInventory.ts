@@ -1,87 +1,9 @@
-// https://learn.microsoft.com/en-us/onedrive/developer/?view=odsp-graph-online
-
 import { Span } from "@opentelemetry/sdk-trace";
 import { File } from "../../model/File";
-import axios from "axios";
 import { Folder } from "../../model/Folder";
 import { OneDriveAccount } from "./OneDriveAccount";
 import { FileMediaType } from "../../model/FileMediaType";
-
-// Graph requests must not hang the sync workers: every call is bounded, and
-// transient provider/throttling errors are retried with exponential backoff.
-const GRAPH_REQUEST_TIMEOUT_MS = 30_000;
-const GRAPH_MAX_ATTEMPTS = 3;
-const GRAPH_RETRY_BACKOFF_MS = 500;
-const GRAPH_RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
-
-function graphErrorStatus(err: unknown): number | undefined {
-  return (err as { response?: { status?: number } })?.response?.status;
-}
-
-function isRetryableGraphError(err: unknown): boolean {
-  const status = graphErrorStatus(err);
-  // No HTTP response means a network/transport failure: worth a retry.
-  return status === undefined || GRAPH_RETRYABLE_STATUSES.has(status);
-}
-
-function abortError(signal: AbortSignal): Error {
-  const reason = (signal as { reason?: unknown }).reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new Error("The operation was aborted");
-}
-
-function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(abortError(signal));
-      return;
-    }
-    const handle = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(handle);
-      reject(abortError(signal));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-// Bounded, retrying GET for the Graph JSON API. Never retries after the
-// caller aborted: the abort is propagated immediately so a timed-out queue
-// item does not keep issuing requests.
-async function graphGetJson<T = any>(
-  url: string,
-  token: string,
-  signal?: AbortSignal,
-): Promise<T> {
-  let attempt = 0;
-  while (true) {
-    if (signal?.aborted) {
-      throw abortError(signal);
-    }
-    attempt += 1;
-    try {
-      const response = await axios.get(url, {
-        headers: { Authorization: `Bearer ${token}` },
-        timeout: GRAPH_REQUEST_TIMEOUT_MS,
-        signal,
-      });
-      return response.data as T;
-    } catch (err) {
-      if (signal?.aborted) {
-        throw err;
-      }
-      if (attempt >= GRAPH_MAX_ATTEMPTS || !isRetryableGraphError(err)) {
-        throw err;
-      }
-      await waitForRetry(GRAPH_RETRY_BACKOFF_MS * 2 ** (attempt - 1), signal);
-    }
-  }
-}
+import { graphErrorStatus, graphGetJson } from "./OneDriveGraph";
 
 export async function OneDriveInventoryListFilesInFolder(
   context: Span,
